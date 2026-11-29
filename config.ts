@@ -19,7 +19,7 @@ export const intervals = {
   system: 1000,
   network: 2000,
   weather: 600000,
-  lastfm: 30000,
+  music: 30000,
   market: 600000,
   news: 300000,
   quote: 300000,
@@ -60,4 +60,4 @@ export const graphs = {
 export const defaultInterface = "wlan0"
 
 export const rightColumnWidgets = ["SystemBox", "CpuBox", "MemoryBox", "GpuBox"]
-export const leftColumnWidgets = ["NetworkBox", "LastFmBox", "WeatherBox", "MarketBox", "QuoteBox",]
+export const leftColumnWidgets = ["NetworkBox", "MusicBox", "WeatherBox", "MarketBox", "QuoteBox",]

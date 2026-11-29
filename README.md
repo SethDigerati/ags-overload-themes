@@ -39,16 +39,17 @@ A complete rebuild of the Conky Overload system monitor as an AGS v3 (Aylur's GT
 
 ---
 
-### Last.fm — Music Display
+### Music — Multi-Provider Display
 
-![Last.fm](assets/screenshots/lastfm.png)
+![Music](assets/screenshots/lastfm.png)
 
 **Features:**
 
-- Real-time Last.fm integration
+- ListenBrainz and Last.fm support
 - Now-playing track display
-- Personal play statistics
-- Album artwork
+- Recent listening history
+- Album artwork via Cover Art Archive and iTunes
+- Personal play statistics when available (Last.fm)
 
 ---
 
@@ -90,15 +91,19 @@ Edit `config.ts` to arrange widgets between columns:
 
 ```ts
 export const rightColumnWidgets = ["SystemBox", "CpuBox", "MemoryBox", "GpuBox"]
-export const leftColumnWidgets = ["NetworkBox", "LastFmBox", "NewsBox"]
+export const leftColumnWidgets = ["NetworkBox", "MusicBox", "NewsBox"]
 ```
 
 ### API Credentials
 
-Copy [.env.template](.env.template) to `.env` and set the required keys:
+Copy [.env.template](.env.template) to `.env` and set the keys for the widgets you use:
 
+- `MUSIC_SOURCE` — optional; `listenbrainz` or `lastfm`. Leave empty to auto-select ListenBrainz, then Last.fm.
+- `LISTENBRAINZ_USERNAME` — ListenBrainz username (public listens)
+- `LISTENBRAINZ_TOKEN` — optional; enables authenticated ListenBrainz requests (`LISTENBRAINZ_API_KEY` is also accepted)
+- `LASTFM_API_KEY` — Last.fm provider
+- `LASTFM_USERNAME` — Last.fm provider
 - `WEATHER_API_KEY` — for Weather widget
-- `LASTFM_API_KEY` — for Last.fm widget
 - `NEWS_API_KEY` — for News widget
 - `ZENQUOTES_API_KEY` — for Quote widget
 
@@ -135,7 +140,7 @@ npm run build
 | System       | System info         | No      | No      | 5s        |
 | Weather      | Weather forecast    | Yes     | Yes     | 4min      |
 | News         | Headlines           | Yes     | Yes     | 5min      |
-| Last.fm      | Music display       | Yes     | Yes     | 30s       |
+| Music        | Now playing / recent tracks | Yes     | Optional (Last.fm) | 30s       |
 | Market       | Exchange rates      | Yes     | No      | 4min      |
 | Quote        | Daily inspiration   | Yes     | Yes     | 24h       |
 
@@ -169,7 +174,14 @@ ags-overload-themes/
     ├── Gpu.tsx              # GPU widget
     ├── Network.tsx          # Network widget
     ├── Weather.tsx          # Weather widget
-    ├── LastFm.tsx           # Last.fm widget
+    ├── Music.tsx            # Music widget
+    ├── music/
+    │   ├── model.ts         # Shared track/feed model
+    │   ├── http.ts          # JSON fetch helper
+    │   ├── artwork.ts       # Cover art cache and resolution
+    │   ├── lastfm.ts        # Last.fm provider
+    │   ├── listenbrainz.ts  # ListenBrainz provider
+    │   └── index.ts         # Provider registry and selection
     ├── News.tsx             # News widget
     ├── Market.tsx           # Market widget
     └── Quote.tsx            # Quote widget
