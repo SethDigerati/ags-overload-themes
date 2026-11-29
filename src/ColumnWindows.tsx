@@ -10,7 +10,7 @@ import { GpuBox } from "./Gpu"
 import { MemoryBox } from "./Memory"
 import { NetworkBox } from "./Network"
 import { WeatherBox, weatherReady } from "./Weather"
-import { LastFmBox } from "./LastFm"
+import { MusicBox } from "./Music"
 import { MarketBox, marketReady } from "./Market"
 import { QuoteBox } from "./Quote"
 import { NewsBox } from "./News"
@@ -19,7 +19,7 @@ const { TOP, RIGHT, LEFT } = Astal.WindowAnchor
 
 const widgetMap: Record<string, any> = {
   SystemBox, CpuBox, MemoryBox, GpuBox,
-  NetworkBox, LastFmBox, WeatherBox,
+  NetworkBox, MusicBox, WeatherBox,
   MarketBox, QuoteBox, NewsBox,
 }
 

@@ -103,7 +103,7 @@ box.cpu-red {
 }
 
 /* Unified cover frame: 2px breathing room, borderless and fully transparent.
-   The background MUST stay transparent — the Last.fm placeholder tile is
+   The background MUST stay transparent — the music placeholder tile is
    itself translucent frosted glass, so any container colour shows through the
    padding as a black ring. Longhand border-width/border-style rather than the
    `border: none` shorthand, which GTK CSS silently drops. Art and placeholder
