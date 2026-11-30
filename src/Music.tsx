@@ -75,6 +75,8 @@ export function MusicBox() {
           // share that geometry, so rows never shift a pixel when a track
           // gains or loses artwork.
           const outerSize = size + 4
+          const hasPlays = Boolean(item.playcount || item.artistPlaycount)
+          const showDuration = Boolean(item.duration) && (idx.peek() === 0 || !hasPlays)
           return (
             <box orientation={Gtk.Orientation.VERTICAL}>
               <box>
@@ -125,7 +127,7 @@ export function MusicBox() {
                     <label class="accent" label="Album: " xalign={0} />
                     <label ellipsize={3} maxWidthChars={32} class="gray3" label={item.album} xalign={0} hexpand />
                   </box>
-                  {idx.peek() === 0 && item.duration ? (
+                  {showDuration ? (
                     <box>
                       <label class="accent" label="Duration: " xalign={0} />
                       <label ellipsize={3} maxWidthChars={10} class="gray3" label={item.duration} xalign={0} />
