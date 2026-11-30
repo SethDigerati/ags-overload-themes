@@ -26,11 +26,12 @@ type ListenBrainzMetadata = {
   artist_name?: string
   track_name?: string
   release_name?: string
-  additional_info?: { duration_ms?: number | string }
+  additional_info?: { duration_ms?: number | string; recording_mbid?: string }
   mbid_mapping?: {
     caa_id?: number | string
     caa_release_mbid?: string
     release_mbid?: string
+    recording_mbid?: string
   }
 }
 
@@ -69,6 +70,8 @@ async function toTrack(listen: ListenBrainzListen): Promise<Track> {
   const mapping = metadata?.mbid_mapping
   const caaId = Number(mapping?.caa_id)
   const duration = durationMs(listen)
+  const recordingMbid =
+    metadata?.additional_info?.recording_mbid || mapping?.recording_mbid || undefined
 
   const image = await resolveArtwork({
     artist,
@@ -85,6 +88,9 @@ async function toTrack(listen: ListenBrainzListen): Promise<Track> {
     album,
     image,
     duration: duration ? formatDurationMs(duration) : undefined,
+    listenedAt: Number.isFinite(listen.listened_at) ? listen.listened_at : undefined,
+    recordingMbid,
+    source: "listenbrainz",
   }
 }
 

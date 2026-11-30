@@ -7,6 +7,9 @@ export type Track = {
   duration?: string
   playcount?: string
   artistPlaycount?: string
+  listenedAt?: number
+  recordingMbid?: string
+  source?: SourceId
   image: string
 }
 
@@ -64,6 +67,9 @@ export function feedSignature(nowPlaying: Track | null, tracks: Track[]): string
     t.duration ?? "",
     t.playcount ?? "",
     t.artistPlaycount ?? "",
+    t.recordingMbid ?? "",
+    t.source ?? "",
+    t.listenedAt ?? 0,
   ]
   return JSON.stringify({
     nowPlaying: nowPlaying ? fields(nowPlaying) : null,

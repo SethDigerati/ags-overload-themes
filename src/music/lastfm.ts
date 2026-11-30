@@ -23,6 +23,7 @@ type LastfmImage = { size?: string; "#text"?: string }
 
 type LastfmTrack = {
   name?: string
+  mbid?: string
   artist?: { "#text"?: string }
   album?: { "#text"?: string; image?: LastfmImage[] }
   image?: LastfmImage[]
@@ -71,11 +72,15 @@ function isNowPlaying(t: LastfmTrack): boolean {
 }
 
 function normalize(t: LastfmTrack, image: string): Track {
+  const uts = Number(t.date?.uts)
   return {
     artist: t.artist?.["#text"] || "Unknown",
     track: t.name || "Unknown",
     album: t.album?.["#text"] || "Unknown",
     image,
+    listenedAt: Number.isFinite(uts) && uts > 0 ? uts : undefined,
+    recordingMbid: t.mbid || undefined,
+    source: "lastfm",
   }
 }
 
