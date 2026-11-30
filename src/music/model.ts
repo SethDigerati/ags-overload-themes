@@ -38,8 +38,28 @@ export function playKey(track: Pick<Track, "artist" | "track">): string {
   return `${norm(track.artist)}|${norm(track.track)}`
 }
 
+// Two entries are the same play when they identify the same recording (or the
+// same normalized artist/track) and fall inside the dedupe window. A missing
+// timestamp on either side counts as the same play so a now-playing row still
+// suppresses its recently-scrobbled twin.
+export const DEDUPE_WINDOW_SEC = 180
+
+export function samePlay(a: Track, b: Track): boolean {
+  const mbidMatch = Boolean(
+    a.recordingMbid && b.recordingMbid && a.recordingMbid === b.recordingMbid,
+  )
+  const keyMatch = playKey(a) === playKey(b)
+  if (!mbidMatch && !keyMatch) return false
+  if (a.listenedAt != null && b.listenedAt != null) {
+    return Math.abs(a.listenedAt - b.listenedAt) <= DEDUPE_WINDOW_SEC
+  }
+  return true
+}
+
 // One display order for every provider: now-playing first, then recent
-// scrobbles with the now-playing track removed, capped at MAX_TRACKS.
+// scrobbles with the now-playing track removed, capped at MAX_TRACKS. The
+// kept list also removes duplicate recent rows, which is what stops a
+// multi-scrobbler or importer loop from filling the widget with one play.
 export function assembleFeed(
   nowPlaying: Track | null,
   recent: Track[],
@@ -47,10 +67,9 @@ export function assembleFeed(
 ): Track[] {
   const out: Track[] = []
   if (nowPlaying) out.push(nowPlaying)
-  const nowKey = nowPlaying ? playKey(nowPlaying) : ""
   for (const track of recent) {
     if (out.length >= max) break
-    if (nowKey && playKey(track) === nowKey) continue
+    if (out.some((kept) => samePlay(kept, track))) continue
     out.push(track)
   }
   return out
