@@ -20,7 +20,7 @@ const USER_AGENT =
 
 const REQUEST_DELAY_MS = 1000
 const STALE_PAD_MS = 2 * 60 * 1000
-const STALE_MAX_MS = 30 * 60 * 1000
+const STALE_MAX_MS = 2 * 60 * 60 * 1000
 
 type ListenBrainzMetadata = {
   artist_name?: string
@@ -100,12 +100,12 @@ function isFreshNow(
   listen: ListenBrainzListen,
   nowSeconds: number,
   recent: ListenBrainzListen[],
-): boolean {
+): "fresh" | "stale" | "unknown" {
   const inserted = Number(listen.inserted_at)
-  if (!Number.isFinite(inserted) || inserted <= 0) return false
+  if (!Number.isFinite(inserted) || inserted <= 0) return "unknown"
 
   const maxAgeMs = Math.min((durationMs(listen) ?? 10 * 60 * 1000) + STALE_PAD_MS, STALE_MAX_MS)
-  if ((nowSeconds - inserted) * 1000 > maxAgeMs) return false
+  if ((nowSeconds - inserted) * 1000 > maxAgeMs) return "stale"
 
   // If the same recording was already scrobbled after this entry was inserted,
   // the client stopped reporting and the "playing now" row is stale.
@@ -116,10 +116,10 @@ function isFreshNow(
         entry.recording_msid === msid &&
         Number(entry.listened_at) > Number(listen.inserted_at),
     )
-    if (newer) return false
+    if (newer) return "stale"
   }
 
-  return true
+  return "fresh"
 }
 
 function requestHeaders(): Record<string, string> {
@@ -128,20 +128,25 @@ function requestHeaders(): Record<string, string> {
   return headers
 }
 
-function fetchNow(): Promise<ListenBrainzListen | null> {
+type NowPlayingResult =
+  | { status: "playing"; listen: ListenBrainzListen }
+  | { status: "paused" }
+  | { status: "unknown" }
+
+async function fetchNow(): Promise<NowPlayingResult> {
   const url = `${BASE}/1/user/${encodeURIComponent(USERNAME)}/playing-now`
-  return getJson<PlayingNowResponse>(url, requestHeaders())
-    .then((data) => {
-      if (!data) {
-        console.error("music[listenbrainz] playing-now unavailable")
-        return null
-      }
-      return data.payload?.listens?.[0] ?? null
-    })
-    .catch((e) => {
-      console.error("music[listenbrainz] playing-now:", e)
-      return null
-    })
+  try {
+    const data = await getJson<PlayingNowResponse>(url, requestHeaders())
+    if (!data) {
+      console.error("music[listenbrainz] playing-now unavailable")
+      return { status: "unknown" }
+    }
+    const listen = data.payload?.listens?.[0]
+    return listen ? { status: "playing", listen } : { status: "paused" }
+  } catch (e) {
+    console.error("music[listenbrainz] playing-now:", e)
+    return { status: "unknown" }
+  }
 }
 
 async function fetchRecent(): Promise<ListenBrainzListen[]> {
@@ -163,19 +168,36 @@ function delay(ms: number): Promise<void> {
 async function fetchFeed(): Promise<ProviderFeed> {
   // The two endpoints answer different questions; serialize them to stay
   // inside ListenBrainz's documented one-request-per-second guidance.
-  const nowListen = await fetchNow()
+  const nowResult = await fetchNow()
   await delay(REQUEST_DELAY_MS)
   const recent = await fetchRecent()
 
-  const nowPlaying =
-    nowListen && isFreshNow(nowListen, Math.floor(Date.now() / 1000), recent)
-      ? await toTrack(nowListen)
-      : null
+  let nowPlaying: Track | null = null
+  let playback: ProviderFeed["playback"] = "unknown"
+  let nowPlayingSince: number | undefined
+
+  if (nowResult.status === "playing") {
+    const freshness = isFreshNow(
+      nowResult.listen,
+      Math.floor(Date.now() / 1000),
+      recent,
+    )
+    if (freshness === "fresh") {
+      nowPlaying = await toTrack(nowResult.listen)
+      playback = "playing"
+      const inserted = Number(nowResult.listen.inserted_at)
+      nowPlayingSince = Number.isFinite(inserted) ? inserted : undefined
+    } else if (freshness === "stale") {
+      playback = "paused"
+    }
+  } else if (nowResult.status === "paused") {
+    playback = "paused"
+  }
 
   const recentTracks = await Promise.all(recent.slice(0, 4).map(toTrack))
   const display = assembleFeed(nowPlaying, recentTracks)
 
-  return { nowPlaying, tracks: display }
+  return { nowPlaying, tracks: display, playback, nowPlayingSince }
 }
 
 export const listenbrainz: MusicProvider = {

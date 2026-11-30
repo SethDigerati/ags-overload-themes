@@ -9,9 +9,7 @@ A complete rebuild of the Conky Overload system monitor as an AGS v3 (Aylur's GT
 
 ### Overload — System Monitor
 
-![CPU](assets/screenshots/cpu.png) ![GPU](assets/screenshots/gpu.png)
-![Memory](assets/screenshots/memory.png) ![Network](assets/screenshots/network.png)
-![System](assets/screenshots/system.png) ![Weather](assets/screenshots/weather.png)
+<!-- Widget screenshots are being refreshed; see individual widget sections below. -->
 
 **Features:**
 
