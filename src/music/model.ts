@@ -1,5 +1,7 @@
 export type SourceId = "listenbrainz" | "lastfm"
 
+export type PlaybackState = "playing" | "paused" | "unknown"
+
 export type Track = {
   artist: string
   track: string
@@ -16,6 +18,8 @@ export type Track = {
 export type ProviderFeed = {
   nowPlaying: Track | null
   tracks: Track[]
+  playback?: PlaybackState
+  nowPlayingSince?: number
 }
 
 export interface MusicProvider {
@@ -42,6 +46,27 @@ export function formatRelativeTime(unixSeconds: number, nowMs: number): string {
   const hours = Math.floor(minutes / 60)
   if (hours < 24) return `${hours}h ago`
   return `${Math.floor(hours / 24)}d ago`
+}
+
+export type DisplayField = "duration" | "played" | "plays" | "artist_plays"
+
+export const ALL_DISPLAY_FIELDS: DisplayField[] = ["duration", "played", "plays", "artist_plays"]
+
+let warnedDisplayField = false
+
+export function parseDisplayFields(raw: string | undefined): Set<DisplayField> {
+  if (raw === undefined) return new Set(ALL_DISPLAY_FIELDS)
+  const fields = raw.split(",").map((value) => value.trim().toLowerCase()).filter(Boolean)
+  const result = new Set<DisplayField>()
+  for (const field of fields) {
+    if ((ALL_DISPLAY_FIELDS as string[]).includes(field)) {
+      result.add(field as DisplayField)
+    } else if (!warnedDisplayField) {
+      warnedDisplayField = true
+      console.warn(`music options: unknown MUSIC_SHOW field "${field}"`)
+    }
+  }
+  return result
 }
 
 export function playKey(track: Pick<Track, "artist" | "track">): string {
@@ -88,7 +113,12 @@ export function assembleFeed(
 
 // Change detector for the poll loop. Artwork paths and optional metadata are
 // included because a late-resolved cover must still trigger a publish.
-export function feedSignature(nowPlaying: Track | null, tracks: Track[]): string {
+export function feedSignature(
+  nowPlaying: Track | null,
+  tracks: Track[],
+  playback: PlaybackState = "unknown",
+  nowPlayingSince?: number,
+): string {
   const fields = (t: Track) => [
     t.artist,
     t.track,
@@ -104,5 +134,7 @@ export function feedSignature(nowPlaying: Track | null, tracks: Track[]): string
   return JSON.stringify({
     nowPlaying: nowPlaying ? fields(nowPlaying) : null,
     tracks: tracks.map(fields),
+    playback,
+    nowPlayingSince: nowPlayingSince ?? 0,
   })
 }

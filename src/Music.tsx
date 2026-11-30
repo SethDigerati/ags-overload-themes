@@ -6,6 +6,8 @@ import { intervals } from "../config"
 import { resolveSource } from "./music/index"
 import { BLUR_PLACEHOLDER, cleanupLegacy, ensureBlurPlaceholder } from "./music/artwork"
 import { feedSignature, formatRelativeTime, type Track } from "./music/model"
+import { MUSIC_OPTIONS } from "./music/options"
+import { enrichFeed } from "./music/lastfm"
 
 const [nowPlaying, setNowPlaying] = createState("Not Playing")
 const [tracks, setTracks] = createState<Track[]>([])
@@ -23,14 +25,28 @@ async function fetchMusic(): Promise<void> {
   _fetching = true
   const runId = ++_runId
   try {
-    const feed = await active.fetchFeed()
+    let feed = await active.fetchFeed()
+    if (MUSIC_OPTIONS.enrichFromLastfm && active.id !== "lastfm") {
+      feed = await enrichFeed(feed)
+    }
     if (runId !== _runId) return
-    const sig = feedSignature(feed.nowPlaying, feed.tracks)
+    const sig = feedSignature(
+      feed.nowPlaying,
+      feed.tracks,
+      feed.playback ?? "unknown",
+      feed.nowPlayingSince,
+    )
     if (sig === _lastSig) return
     _lastSig = sig
     // Atomic publish: status + art + metadata swap in the same tick.
     setTracks(feed.tracks)
-    setNowPlaying(feed.nowPlaying ? "▶ Playing" : "⏸ Paused")
+    setNowPlaying(
+      feed.playback === "playing"
+        ? "▶ Playing"
+        : feed.playback === "paused"
+          ? "⏸ Not playing"
+          : "… Checking",
+    )
   } catch (e) {
     console.error(`music[${active.id}] fetch:`, e)
   } finally {
@@ -75,8 +91,12 @@ export function MusicBox() {
           // share that geometry, so rows never shift a pixel when a track
           // gains or loses artwork.
           const outerSize = size + 4
-          const hasPlays = Boolean(item.playcount || item.artistPlaycount)
-          const showDuration = Boolean(item.duration) && (idx.peek() === 0 || !hasPlays)
+          const hasMeta = Boolean(
+            (MUSIC_OPTIONS.show.has("duration") && item.duration) ||
+            (MUSIC_OPTIONS.show.has("plays") && item.playcount) ||
+            (MUSIC_OPTIONS.show.has("artist_plays") && item.artistPlaycount) ||
+            (MUSIC_OPTIONS.show.has("played") && item.listenedAt)
+          )
           return (
             <box orientation={Gtk.Orientation.VERTICAL}>
               <box>
@@ -127,36 +147,22 @@ export function MusicBox() {
                     <label class="accent" label="Album: " xalign={0} />
                     <label ellipsize={3} maxWidthChars={32} class="gray3" label={item.album} xalign={0} hexpand />
                   </box>
-                  {showDuration ? (
+                  {hasMeta ? (
                     <box>
-                      <label class="accent" label="Duration: " xalign={0} />
-                      <label ellipsize={3} maxWidthChars={10} class="gray3" label={item.duration} xalign={0} />
-                    </box>
-                  ) : null}
-                  {idx.peek() === 0 && item.source === "listenbrainz" && item.listenedAt ? (
-                    <box>
-                      <label class="accent" label="Played: " xalign={0} />
                       <label
+                        ellipsize={3}
+                        maxWidthChars={42}
                         class="gray3"
-                        label={createComputed(() => formatRelativeTime(item.listenedAt!, nowMs()))}
+                        label={createComputed(() => {
+                          const parts: string[] = []
+                          if (MUSIC_OPTIONS.show.has("duration") && item.duration) parts.push(item.duration)
+                          if (MUSIC_OPTIONS.show.has("plays") && item.playcount) parts.push(`${item.playcount} plays`)
+                          if (MUSIC_OPTIONS.show.has("artist_plays") && item.artistPlaycount) parts.push(`${item.artistPlaycount} artist`)
+                          if (MUSIC_OPTIONS.show.has("played") && item.listenedAt) parts.push(formatRelativeTime(item.listenedAt, nowMs()))
+                          return parts.join(" · ")
+                        })}
                         xalign={0}
                       />
-                    </box>
-                  ) : null}
-                  {item.playcount || item.artistPlaycount ? (
-                    <box>
-                      {item.playcount ? (
-                        <label class="accent" label="Plays: " xalign={0} />
-                      ) : null}
-                      {item.playcount ? (
-                        <label ellipsize={3} maxWidthChars={10} class="gray3" label={item.playcount} xalign={0} />
-                      ) : null}
-                      {item.artistPlaycount ? (
-                        <label class="accent" label="Artist plays: " xalign={0} />
-                      ) : null}
-                      {item.artistPlaycount ? (
-                        <label ellipsize={3} maxWidthChars={10} class="gray3" label={item.artistPlaycount} xalign={0} />
-                      ) : null}
                     </box>
                   ) : null}
                 </box>

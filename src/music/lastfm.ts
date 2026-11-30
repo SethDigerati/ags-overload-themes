@@ -4,6 +4,7 @@ import { getJson, queryString } from "./http"
 import {
   assembleFeed,
   formatDurationMs,
+  samePlay,
   type MusicProvider,
   type ProviderFeed,
   type Track,
@@ -88,13 +89,15 @@ function cacheKey(track: Pick<Track, "artist" | "track">): string {
   return `${track.artist}|${track.track}`
 }
 
-async function enrich(track: Track): Promise<void> {
+let enrichWarned = false
+
+export async function enrich(track: Track, fillMissingOnly = false): Promise<void> {
   const key = cacheKey(track)
   const cached = infoCache.get(key)
   if (cached) {
-    if (cached.duration) track.duration = cached.duration
-    if (cached.playcount) track.playcount = cached.playcount
-    if (cached.artistPlaycount) track.artistPlaycount = cached.artistPlaycount
+    if (cached.duration && (!fillMissingOnly || !track.duration)) track.duration = cached.duration
+    if (cached.playcount && (!fillMissingOnly || !track.playcount)) track.playcount = cached.playcount
+    if (cached.artistPlaycount && (!fillMissingOnly || !track.artistPlaycount)) track.artistPlaycount = cached.artistPlaycount
     return
   }
 
@@ -120,15 +123,15 @@ async function enrich(track: Track): Promise<void> {
     if (!info && !artist) return
 
     const duration = formatDurationMs(Number(info?.track?.duration))
-    if (duration) track.duration = duration
+    if (duration && (!fillMissingOnly || !track.duration)) track.duration = duration
 
     const playcount = info?.track?.userplaycount
-    if (playcount !== undefined && playcount !== null && String(playcount) !== "") {
+    if (playcount !== undefined && playcount !== null && String(playcount) !== "" && (!fillMissingOnly || !track.playcount)) {
       track.playcount = String(playcount)
     }
 
     const artistPlaycount = artist?.artist?.stats?.userplaycount
-    if (artistPlaycount !== undefined && artistPlaycount !== null && String(artistPlaycount) !== "") {
+    if (artistPlaycount !== undefined && artistPlaycount !== null && String(artistPlaycount) !== "" && (!fillMissingOnly || !track.artistPlaycount)) {
       track.artistPlaycount = String(artistPlaycount)
     }
 
@@ -152,6 +155,34 @@ async function enrich(track: Track): Promise<void> {
   })
 }
 
+export async function enrichFeed(feed: ProviderFeed): Promise<ProviderFeed> {
+  if (!API_KEY || !USERNAME) {
+    if (!enrichWarned) {
+      enrichWarned = true
+      console.warn("lastfm enrichment: skipped (credentials missing)")
+    }
+    return feed
+  }
+
+  try {
+    const tracks = await Promise.all(feed.tracks.map(async (track) => {
+      const copy = { ...track }
+      await enrich(copy, true)
+      return copy
+    }))
+    const nowPlaying = feed.nowPlaying
+      ? tracks.find((track) => samePlay(track, feed.nowPlaying!)) ?? { ...feed.nowPlaying }
+      : null
+    if (nowPlaying && !tracks.some((track) => samePlay(track, nowPlaying))) {
+      await enrich(nowPlaying, true)
+    }
+    return { ...feed, nowPlaying, tracks }
+  } catch (error) {
+    console.error("lastfm enrich feed:", error)
+    return feed
+  }
+}
+
 async function fetchFeed(): Promise<ProviderFeed> {
   const url = `${BASE}?${queryString({
     method: "user.getrecenttracks",
@@ -164,7 +195,7 @@ async function fetchFeed(): Promise<ProviderFeed> {
   if (!data?.recenttracks) throw new Error("lastfm recenttracks unavailable")
 
   const raw = data.recenttracks.track
-  if (!raw) return { nowPlaying: null, tracks: [] }
+  if (!raw) return { nowPlaying: null, tracks: [], playback: "paused" }
   const items = Array.isArray(raw) ? raw : [raw]
 
   const all = await Promise.all(
@@ -189,7 +220,7 @@ async function fetchFeed(): Promise<ProviderFeed> {
   // Enrich only the tracks that will actually be rendered.
   await Promise.all(display.map(enrich))
 
-  return { nowPlaying, tracks: display }
+  return { nowPlaying, tracks: display, playback: nowPlaying ? "playing" : "paused" }
 }
 
 export const lastfm: MusicProvider = {
