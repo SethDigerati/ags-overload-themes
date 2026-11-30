@@ -5,10 +5,11 @@ import Gio from "gi://Gio?version=2.0"
 import { intervals } from "../config"
 import { resolveSource } from "./music/index"
 import { BLUR_PLACEHOLDER, cleanupLegacy, ensureBlurPlaceholder } from "./music/artwork"
-import { feedSignature, type Track } from "./music/model"
+import { feedSignature, formatRelativeTime, type Track } from "./music/model"
 
 const [nowPlaying, setNowPlaying] = createState("Not Playing")
 const [tracks, setTracks] = createState<Track[]>([])
+const [nowMs, setNowMs] = createState(Date.now())
 
 const provider = resolveSource()
 
@@ -39,6 +40,7 @@ async function fetchMusic(): Promise<void> {
 
 if (provider) {
   const active = provider
+  interval(60_000, () => setNowMs(Date.now()))
   interval(intervals.music, () =>
     fetchMusic().catch((e) => console.error(`music[${active.id}] poll:`, e)),
   )
@@ -127,6 +129,16 @@ export function MusicBox() {
                     <box>
                       <label class="accent" label="Duration: " xalign={0} />
                       <label ellipsize={3} maxWidthChars={10} class="gray3" label={item.duration} xalign={0} />
+                    </box>
+                  ) : null}
+                  {idx.peek() === 0 && item.source === "listenbrainz" && item.listenedAt ? (
+                    <box>
+                      <label class="accent" label="Played: " xalign={0} />
+                      <label
+                        class="gray3"
+                        label={createComputed(() => formatRelativeTime(item.listenedAt!, nowMs()))}
+                        xalign={0}
+                      />
                     </box>
                   ) : null}
                   {item.playcount || item.artistPlaycount ? (
