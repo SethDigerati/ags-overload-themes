@@ -16,8 +16,37 @@ window.LeftColumn {
   margin-top: 10px;
 }
 
-window > box {
-  padding: 1px;
+/* Column shell: the scroller and its viewport stay transparent so the layer
+   surface adds no panel behind the widgets. The 2px right gutter lives on the
+   inner box; 399px window - 2px gutter = 397px of usable content. */
+window > scrolledwindow,
+window > scrolledwindow > viewport,
+scrolledwindow.column-scroll {
+  background-color: transparent;
+  border-width: 0;
+  border-style: none;
+}
+
+box.column-body {
+  padding-top: 0;
+  padding-right: 2px;
+  padding-bottom: 0;
+  padding-left: 0;
+}
+
+/* Overlay scrollbar: thin gold thumb, no trough. Automatic policy means it
+   only appears when a column actually exceeds the screen-fit height. */
+scrolledwindow.column-scroll scrollbar {
+  background-color: transparent;
+  border-width: 0;
+  border-style: none;
+}
+
+scrolledwindow.column-scroll scrollbar slider {
+  min-width: 3px;
+  min-height: 24px;
+  border-radius: 2px;
+  background-color: rgba(255, 224, 32, 0.35);
 }
 
 label.section-header {
@@ -146,6 +175,10 @@ box.cpu-red {
   opacity: 0;
 }
 
+/* Weather.tsx declares wrap and ellipsize together on the city and condition
+   labels; GTK ignores ellipsize while wrap is on. ColumnWindows.tsx clears
+   wrap on those labels at mount, so the CSS widths below actually truncate
+   instead of growing the row. Do not reintroduce a wrapping rule here. */
 label.weather-desc {
   color: #FFFFFF;
   font-size: 15pt;
@@ -159,8 +192,18 @@ label.moon-name {
 label.moon-icon {
   font-size: 15pt;
   margin-left: 8px;
+  /* The half-lit emoji visually overhangs its advance; 2px keeps it off the
+     column edge even when the phase glyph is the widest one. */
+  margin-right: 2px;
 }
 
+/* The 100px icon and the 25pt temperature are one composite, positioned with
+   named offsets because the widget tree cannot be changed to a Grid/Overlay:
+     icon: -12px left
+     temp: -35px left, +95px top
+     row:  -30px top
+   Change these together, then re-check the right edge against the 2px gutter.
+   The composite's natural right edge is the temperature label, not the icon. */
 image.weather-icon {
   margin-left: -12px;
 }
@@ -193,24 +236,33 @@ box.forecast-header {
   margin-top: 4px;
 }
 
+/* Forecast width budget. Weather.tsx asks for
+     50 + 100 + 55 + 50 + 55 + 55 = 365px
+   then adds the Rain% label (about 35px at 11pt bold). The old margins summed
+   to +8px, so the row demanded ~408px and dragged the left layer surface from
+   399px to 402px. These margins sum to -11px instead:
+     Weather -18, Temp -1, Hmd +7, Wind -5, Prec +6
+   leaving 365 - 11 + 35 = 389px of text, plus the 2px right gutter, inside
+   399px. The negative offsets only tighten the inter-column gaps; every cell
+   keeps its declared width-request and xalign=0 alignment. */
 label.prec-col {
-  margin-left: 10px;
+  margin-left: 6px;
 }
 
 label.hmd-col {
-  margin-left: 11px;
+  margin-left: 7px;
 }
 
 label.temp-col {
-  margin-left: 3px;
+  margin-left: -1px;
 }
 
 label.wind-col {
-  margin-left: -3px;
+  margin-left: -5px;
 }
 
 label.weather-col {
-  margin-left: -13px;
+  margin-left: -18px;
 }
 
 drawingarea.graph {
@@ -221,3 +273,68 @@ drawingarea.graph {
 drawingarea.cpu-graph {
   margin-bottom: 5px;
 }
+
+/* Compact mode is applied by ColumnWindows.tsx when the screen-fit height is
+   below ~1300px (1080p and 768p laptops). It shrinks type and the large
+   weather/system blocks before the column has to scroll; the scroller remains
+   the final guarantee that every header is reachable. */
+window.Compact label.section-header {
+  font-size: 10pt;
+}
+
+window.Compact label.weekday {
+  font-size: 30pt;
+}
+
+window.Compact label.clock-large {
+  font-size: 16pt;
+  margin-top: -3px;
+}
+
+window.Compact label.date-large {
+  font-size: 13pt;
+}
+
+window.Compact label.weather-desc {
+  font-size: 13pt;
+}
+
+window.Compact label.moon-name {
+  font-size: 10pt;
+}
+
+window.Compact label.moon-icon {
+  font-size: 12pt;
+}
+
+window.Compact box.weather-row {
+  margin-top: -22px;
+}
+
+window.Compact label.weather-temp {
+  font-size: 20pt;
+  margin-top: 72px;
+}
+
+window.Compact box.forecast-header {
+  margin-top: 2px;
+}
+
+window.Compact drawingarea.graph {
+  margin-top: 2px;
+  margin-bottom: 2px;
+}
+
+window.Compact drawingarea.cpu-graph {
+  margin-bottom: 2px;
+}
+
+/* OPTIONAL contrast scrim for bright wallpapers. It is intentionally inactive:
+   the dark yellow-on-black look is the default and text already carries a
+   shadow. To enable, remove the comment fences and tune the alpha.
+   window.LeftColumn,
+   window.RightColumn {
+     background-color: rgba(0, 0, 0, 0.28);
+     border-radius: 6px;
+   }
+*/
