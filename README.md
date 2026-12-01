@@ -5,13 +5,22 @@ A complete rebuild of the Conky Overload system monitor as an AGS v3 (Aylur's GT
 ![GitHub repo size](https://img.shields.io/github/repo-size/SethDigerati/ags-overload-themes)
 ![GitHub license](https://img.shields.io/github/license/SethDigerati/ags-overload-themes)
 
+## Screenshots
+
+> **Screenshots pending recapture.** The previous June 2026 captures were
+> removed from this README: they showed stale data and real account/location
+> details. Nothing is published here until a current, privacy-cleaned set
+> exists.
+
+When recapturing, use a fixed-width two-column table (`<td valign="top"
+width="400">`) with a short caption under each image. The 400px cell matches the
+column surface and keeps the two sides from developing mismatched baseline gaps.
+The files under `assets/screenshots/` are local captures only and are not linked
+from this document.
+
 ## Available Widgets
 
 ### Overload — System Monitor
-
-<!-- Widget screenshots are being refreshed; see individual widget sections below. -->
-
-**Features:**
 
 - Multi-core CPU monitoring with per-core gauges
 - Memory, swap, and disk usage with live graphs
@@ -19,16 +28,16 @@ A complete rebuild of the Conky Overload system monitor as an AGS v3 (Aylur's GT
 - Network speeds, connections, SSID, bitrate, latency
 - System info: kernel, uptime, battery, thermal zones
 - Weather forecasts with 5-day outlook
+- Crypto ticker plus local-currency conversion
 - Dark yellow-on-black theme with Iosevka font
+- Fixed 399px columns, transparent background, optional contrast scrim
+- Bounded, screen-fit columns: automatic compact mode and scrolling
+- Reveals wait for first data, so Weather/Market never flash `N/A`
 - Fully reactive — powered by gnim signals
 
 ---
 
 ### News — Headlines Widget
-
-![News](assets/screenshots/news.png)
-
-**Features:**
 
 - Latest headlines from FreeNewsApi.io
 - 5,000 requests/day limit
@@ -39,108 +48,161 @@ A complete rebuild of the Conky Overload system monitor as an AGS v3 (Aylur's GT
 
 ### Music — Multi-Provider Display
 
-![Music](assets/screenshots/lastfm.png)
-
-**Features:**
-
 - ListenBrainz and Last.fm support
 - Now-playing track display
 - Recent listening history
 - Album artwork via Cover Art Archive and iTunes
-- Personal play statistics when available (Last.fm)
+- Personal play statistics when the provider returns them
 
 ---
 
-### Market — Stock Ticker
+### Market — Crypto + FX
 
-![Market](assets/screenshots/market.png)
-
-**Features:**
-
-- Real-time exchange rates
-- Currency conversion display
-- Powered by open.er-api.com
+- Live crypto ticker for BTC, ETH, SOL, XRP, DOGE, and ADA via Binance
+- 1h, 1d, 1w, 1m, and 1y change columns
+- Local-currency conversion using open.er-api.com
+- No API key required
 
 ---
 
 ### Quote — Daily Inspiration
 
-![Quote](assets/screenshots/quote.png)
-
-**Features:**
-
 - Daily inspirational quotes from ZenQuotes.io
-- 24-hour cache with disk persistence
-- Instant startup
+- Optional API key; the free endpoint works without one
+- 5-minute refresh with a tmpfs cache for instant startup
+- Quote data is provided by **[ZenQuotes.io](https://zenquotes.io/)** and is
+  attributed accordingly
 
 ---
 
 ## Quick Start
 
+Prerequisites: AGS v3 (see [Install AGS](#install-ags)), a Wayland compositor
+with layer-shell support, and the Smash Stadium font. Iosevka is optional and
+falls back to monospace.
+
 ```bash
 git clone https://github.com/SethDigerati/ags-overload-themes.git
 cd ags-overload-themes
+
+# 1. Font for the weekday header. Iosevka is optional; monospace is the fallback.
+install -Dm644 "assets/Smash Stadium Font.ttf" \
+  "$HOME/.local/share/fonts/Smash Stadium Font.ttf"
+fc-cache -f
+
+# 2. Create the AGS/gnim links and TypeScript types. A clean clone has no
+#    node_modules; without this step the ags/gnim imports cannot resolve.
+ags types -u -d .
+
+# 3. Credentials. Only fill in the services you use.
+cp .env.template .env
+$EDITOR .env
+
+# 4. Run.
 ags run main.ts -g 4
 ```
 
-### Widget Layout
+`ags types -u -d .` creates `node_modules/ags` and `node_modules/gnim` symlinks
+and updates `tsconfig.json`. Re-run it after moving the checkout or upgrading
+AGS.
 
-Edit `config.ts` to arrange widgets between columns:
-
-```ts
-export const rightColumnWidgets = ["SystemBox", "CpuBox", "MemoryBox", "GpuBox"]
-export const leftColumnWidgets = ["NetworkBox", "MusicBox", "NewsBox"]
-```
-
-### API Credentials
-
-Copy [.env.template](.env.template) to `.env` and set the keys for the widgets you use:
-
-- `MUSIC_SOURCE` — optional; `listenbrainz` or `lastfm`. Leave empty to auto-select ListenBrainz, then Last.fm.
-- `LISTENBRAINZ_USERNAME` — ListenBrainz username (public listens)
-- `LISTENBRAINZ_TOKEN` — optional; enables authenticated ListenBrainz requests (`LISTENBRAINZ_API_KEY` is also accepted)
-- `LASTFM_API_KEY` — Last.fm provider
-- `LASTFM_USERNAME` — Last.fm provider
-- `WEATHER_API_KEY` — for Weather widget
-- `NEWS_API_KEY` — for News widget
-- `ZENQUOTES_API_KEY` — for Quote widget
-
-Do not commit your credentials.
-
-## Requirements
-
-- **Linux**
-- **AGS v3** (Aylur's GTK Shell) with GJS/GTK4
-- **gnim** reactive framework (bundled with AGS)
-- **Iosevka** font (optional, falls back to monospace)
-- **Smash Stadium Font** for weekday display (included in `assets/`)
-
-### Install AGS
+## Install AGS
 
 ```bash
 # Arch Linux
 yay -S aylurs-gtk-shell-git
-
-# Alternatively from source
-git clone https://github.com/Aylur/ags.git
-cd ags
-npm run build
 ```
 
-## Widget Comparison
+To build AGS from source, use its npm and Meson build. There is no
+`npm run build` step:
 
-| Widget       | Purpose             | Network | API Key | Poll Rate |
-|--------------|---------------------|---------|---------|-----------|
-| CPU          | System monitoring   | No      | No      | 1s        |
-| GPU          | GPU stats           | No      | No      | 5s        |
-| Memory       | RAM/Swap/Disk usage | No      | No      | 1s/30s    |
-| Network      | Network monitoring  | Yes     | No      | 1s/5s     |
-| System       | System info         | No      | No      | 5s        |
-| Weather      | Weather forecast    | Yes     | Yes     | 4min      |
-| News         | Headlines           | Yes     | Yes     | 5min      |
-| Music        | Now playing / recent tracks | Yes     | Optional (Last.fm) | 30s       |
-| Market       | Exchange rates      | Yes     | No      | 4min      |
-| Quote        | Daily inspiration   | Yes     | Yes     | 24h       |
+```bash
+git clone --recursive https://github.com/Aylur/ags.git
+cd ags
+npm install
+meson setup build
+meson install -C build   # add sudo only if your install prefix needs it
+```
+
+## Widget Layout
+
+Edit `config.ts` to arrange widgets between the two columns:
+
+```ts
+export const rightColumnWidgets = ["SystemBox", "CpuBox", "MemoryBox", "GpuBox"]
+export const leftColumnWidgets = ["NetworkBox", "MusicBox", "WeatherBox", "MarketBox", "QuoteBox"]
+```
+
+News is opt-in: add `"NewsBox"` to either array. Reordering is a `config.ts`
+change; the widget files themselves do not need editing.
+
+### Column sizing and empty space
+
+Both columns are fixed-width, top-aligned stacks. Each layer surface is 399px
+wide and `box.column-body` reserves a 2px gutter on the right, so no value or
+glyph sits on the edge. Weather's forecast budget is
+`50 + 100 + 55 + 50 + 55 + 55 = 365px` for the six fixed cells; the Rain% label
+and tightened inter-column margins add the rest. That removes the old ~408px
+minimum that pushed the left surface from 399px to 402px.
+
+Each column is sized by its own widgets, not stretched to the height of its
+neighbour or the screen. Nothing uses `vexpand` or baseline alignment, and the
+window and scroller are transparent, so leftover space is wallpaper rather than
+an empty panel.
+
+At startup `ColumnWindows.tsx` reads the monitor geometry, subtracts a 48px
+reserve for the shell panel and margins, and caps the column scroller at that
+height. Content taller than the cap scrolls instead of being clipped. Below
+~1300px of available height the `Compact` CSS class shrinks the large type
+blocks first. Expected behaviour: 1440p fits without scrolling, 1080p and 768p
+use compact mode plus scrolling, and every section header stays reachable.
+
+Revealers are gated on data: Weather waits for `weatherReady`, Market for
+`marketReady`, and there is no timeout that reveals `N/A` defaults. Widgets
+without a data signal still slide down on the 60ms stagger.
+
+## API Credentials
+
+Copy [.env.template](.env.template) to `.env` and set the keys for the widgets
+you use:
+
+- `MUSIC_SOURCE` — optional; `listenbrainz` or `lastfm`. Leave empty to auto-select ListenBrainz, then Last.fm.
+- `MUSIC_ENRICH_FROM_LASTFM` — `on`/`off`; fills missing ListenBrainz metadata from Last.fm. When on, displayed artist/track names are sent to Last.fm.
+- `MUSIC_SHOW` — comma-separated rows: `duration`, `played`, `plays`, `artist_plays`. Defaults to `duration,played`; empty hides the metadata rows.
+- `LISTENBRAINZ_USERNAME` — ListenBrainz username (public listens)
+- `LISTENBRAINZ_TOKEN` — optional; enables authenticated ListenBrainz requests (`LISTENBRAINZ_API_KEY` is also accepted)
+- `LASTFM_API_KEY` — Last.fm provider
+- `LASTFM_USERNAME` — Last.fm provider
+- `WEATHER_API_KEY` — required for Weather
+- `WEATHER_NAME` — optional; pin a city instead of using geo-IP
+- `WEATHER_LAT` / `WEATHER_LON` — optional; pin exact coordinates and skip geo-IP/geocoding
+- `WEATHER_UNITS` — optional; `metric` (default), `imperial`, or `standard`
+- `NEWS_API_KEY` — required for News; register at [FreeNewsApi.io](https://freenewsapi.io/user/register.php) (not newsapi.org)
+- `ZENQUOTES_API_KEY` — optional; the free ZenQuotes endpoint works without a key
+- `DEFAULT_INTERFACE` — optional network-interface override; empty auto-detects the default route
+
+Weather defaults to metric (°C, km/h, km); `WEATHER_UNITS=imperial` switches
+to °F/mph/mi, and `standard` uses Kelvin. Unrecognised values fall back to
+metric. Do not commit your credentials.
+
+## Polling and Caches
+
+| Widget  | Source                          | Network | API Key | Refresh |
+|---------|---------------------------------|---------|---------|---------|
+| CPU     | `/proc/stat`, cpufreq, processes | No    | No      | 1s usage/cores/graph; 5s temps, frequency, process list |
+| GPU     | sysfs, `lspci`, vendor tools     | No     | No      | 5s |
+| Memory  | `/proc/meminfo`, filesystem stats, processes | No | No | 1s RAM/swap; 5s process list; 30s disk usage |
+| Network | `/proc/net/dev`, `iw`, `ping`   | Yes     | No      | 1s speeds; 5s SSID/IP/bitrate/connections; 15s ping; 10min ISP |
+| System  | clock, `/proc`, UPower, hwmon   | No      | No      | 1s clock; 5s hardware; 30s battery |
+| Weather | OpenWeatherMap                  | Yes     | Yes     | 10 min |
+| News    | FreeNewsApi.io                  | Yes     | Yes     | 5 min per topic; 4 topics ≈ 20 min full cycle; 1h pause on 429 |
+| Music   | ListenBrainz / Last.fm          | Yes     | Optional | 30s feed; 1 min relative timestamps |
+| Market  | Binance WebSocket + open.er-api.com | Yes | No | Live ticker; 10 min FX/history |
+| Quote   | ZenQuotes.io                    | Yes     | Optional | 5 min; cached between polls |
+
+Caches are written under `/tmp/ags/` (`music/`, `quote/`, and
+`weather/location.json`). This is tmpfs: the caches are cleared on reboot, not
+persisted to disk. No credentials are written there.
 
 ## Repository Structure
 
@@ -148,7 +210,7 @@ npm run build
 ags-overload-themes/
 ├── README.md
 ├── LICENSE
-├── .env                     # API credentials
+├── .env                     # local credentials (gitignored)
 ├── .env.template            # API credentials template
 ├── tsconfig.json            # TypeScript config
 ├── config.ts                # Widget layout & settings
@@ -156,14 +218,14 @@ ags-overload-themes/
 ├── env.d.ts                 # TypeScript env declarations
 ├── main.ts                  # Entry point
 ├── style.css                # All widget styling
-├── node_modules/            # AGS/gnim symlinks (required)
+├── node_modules/            # AGS/gnim symlinks (created by `ags types`)
 ├── assets/
-│   ├── screenshots/         # Widget screenshots
+│   ├── screenshots/         # local captures; not linked from this README yet
 │   ├── icons/               # Weather & UI icons
 │   └── Smash Stadium Font.ttf
 └── src/
     ├── util.ts              # GLib helpers
-    ├── ColumnWindows.tsx    # Column window setup
+    ├── ColumnWindows.tsx    # Columns, screen-fit scroller, reveal stagger
     ├── Levelbar.tsx         # Cairo levelbar component
     ├── Graph.tsx            # Cairo graph component
     ├── System.tsx           # System widget
@@ -175,6 +237,7 @@ ags-overload-themes/
     ├── Music.tsx            # Music widget
     ├── music/
     │   ├── model.ts         # Shared track/feed model
+    │   ├── options.ts       # MUSIC_SHOW / enrichment options
     │   ├── http.ts          # JSON fetch helper
     │   ├── artwork.ts       # Cover art cache and resolution
     │   ├── lastfm.ts        # Last.fm provider
@@ -184,6 +247,28 @@ ags-overload-themes/
     ├── Market.tsx           # Market widget
     └── Quote.tsx            # Quote widget
 ```
+
+## Styling
+
+The default look is dark yellow-on-black with Iosevka and the Smash Stadium
+weekday face. `style.css` owns all styling; `ColumnWindows.tsx` only chooses the
+normal or `Compact` variant based on available height.
+
+### Optional contrast scrim
+
+The columns are transparent so the wallpaper shows through. If a bright
+wallpaper makes text hard to read, append this to `style.css` (and tune the
+alpha):
+
+```css
+window.LeftColumn,
+window.RightColumn {
+  background-color: rgba(0, 0, 0, 0.28);
+  border-radius: 6px;
+}
+```
+
+The scrim is optional; the shipped default remains fully transparent.
 
 ## License
 
