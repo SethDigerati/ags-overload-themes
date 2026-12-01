@@ -54,8 +54,9 @@ export const ALL_DISPLAY_FIELDS: DisplayField[] = ["duration", "played", "plays"
 
 let warnedDisplayField = false
 
+export const DEFAULT_DISPLAY_FIELDS: DisplayField[] = ["duration", "played"]
 export function parseDisplayFields(raw: string | undefined): Set<DisplayField> {
-  if (raw === undefined) return new Set(ALL_DISPLAY_FIELDS)
+  if (raw === undefined) return new Set(DEFAULT_DISPLAY_FIELDS)
   const fields = raw.split(",").map((value) => value.trim().toLowerCase()).filter(Boolean)
   const result = new Set<DisplayField>()
   for (const field of fields) {
