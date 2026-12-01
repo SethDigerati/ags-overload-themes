@@ -69,7 +69,7 @@ from this document.
 
 - Daily inspirational quotes from ZenQuotes.io
 - Optional API key; the free endpoint works without one
-- 5-minute refresh with a tmpfs cache for instant startup
+- 5-minute refresh with a local cache for instant startup
 - Quote data is provided by **[ZenQuotes.io](https://zenquotes.io/)** and is
   attributed accordingly
 
@@ -138,17 +138,18 @@ change; the widget files themselves do not need editing.
 
 ### Column sizing and empty space
 
-Both columns are fixed-width, top-aligned stacks. Each layer surface is 399px
-wide and `box.column-body` reserves a 2px gutter on the right, so no value or
-glyph sits on the edge. Weather's forecast budget is
-`50 + 100 + 55 + 50 + 55 + 55 = 365px` for the six fixed cells; the Rain% label
-and tightened inter-column margins add the rest. That removes the old ~408px
-minimum that pushed the left surface from 399px to 402px.
+Both columns are fixed-width (a 399px layer surface; screenshots and docs round
+this to 400px) and top-aligned. `box.column-body` reserves a 2px gutter on the
+right, so no value or glyph sits on the edge. The Weather forecast stocks cells at
+`50 + 100 + 55 + 50 + 55 + 55 = 365px`, plus a ~41px Rain% label; that ~406px
+row is what pushed the left surface from 399px to 402px. `ColumnWindows.tsx`
+trims those cells to `48 + 92 + 54 + 48 + 54 + 54 = 350px`, so Rain% can
+right-align inside the 397px content box and the surface stays 399px.
 
 Each column is sized by its own widgets, not stretched to the height of its
-neighbour or the screen. Nothing uses `vexpand` or baseline alignment, and the
-window and scroller are transparent, so leftover space is wallpaper rather than
-an empty panel.
+neighbour or the screen. Nothing uses `vexpand` or baseline alignment, so there
+are no baseline gaps between widgets. The window and scroller are transparent,
+so leftover space is wallpaper rather than an empty panel.
 
 At startup `ColumnWindows.tsx` reads the monitor geometry, subtracts a 48px
 reserve for the shell panel and margins, and caps the column scroller at that
@@ -200,9 +201,11 @@ metric. Do not commit your credentials.
 | Market  | Binance WebSocket + open.er-api.com | Yes | No | Live ticker; 10 min FX/history |
 | Quote   | ZenQuotes.io                    | Yes     | Optional | 5 min; cached between polls |
 
-Caches are written under `/tmp/ags/` (`music/`, `quote/`, and
-`weather/location.json`). This is tmpfs: the caches are cleared on reboot, not
-persisted to disk. No credentials are written there.
+Music artwork and the Weather location live under `/tmp/ags/` (`music/` and
+`weather/location.json`). That is tmpfs: both are cleared on reboot. Quote
+caches its JSON and author avatars under the XDG cache directory
+(`${XDG_CACHE_HOME:-~/.cache}/ags/quote`), so it survives reboots. No
+credentials are written to any cache.
 
 ## Repository Structure
 

@@ -301,11 +301,15 @@ function parseMem() {
   for (const l of mem.split("\n")) { const m = l.match(/^(\w+):\s+(\d+)/); if (m) d[m[1]] = parseInt(m[2]) * 1024 }
   if (!d.MemTotal) return
   const total = d.MemTotal
-  const free = d.MemFree + (d.Buffers || 0) + (d.Cached || 0)
-  const used = total - free
+  // Match free(1)/htop: available memory is the usable headroom, not just
+  // free+buffers+cached. This keeps Used + Free == Total on every host.
+  const available = (d.MemAvailable && d.MemAvailable > 0)
+    ? d.MemAvailable
+    : d.MemFree + (d.Buffers || 0) + (d.Cached || 0)
+  const used = total - available
   const perc = Math.round((used / total) * 100)
-  setIfChanged(memPerc, setMemPerc, perc); setMemTotal(formatBytes(total)); setMemUsed(formatBytes(used)); setMemFree(formatBytes(free))
-  setMemEasyFree(formatBytes(free + (d.SReclaimable || 0)))
+  setIfChanged(memPerc, setMemPerc, perc); setMemTotal(formatBytes(total)); setMemUsed(formatBytes(used)); setMemFree(formatBytes(available))
+  setMemEasyFree(formatBytes(available))
   if (d.SwapTotal && d.SwapTotal > 0) {
     const su = d.SwapTotal - d.SwapFree
     setIfChanged(swapPerc, setSwapPerc, Math.round((su / d.SwapTotal) * 100))

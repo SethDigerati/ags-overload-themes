@@ -37,13 +37,15 @@ box.column-body {
 /* Overlay scrollbar: thin gold thumb, no trough. Automatic policy means it
    only appears when a column actually exceeds the screen-fit height. */
 scrolledwindow.column-scroll scrollbar {
+  min-width: 2px;
+  padding: 0;
   background-color: transparent;
   border-width: 0;
   border-style: none;
 }
 
 scrolledwindow.column-scroll scrollbar slider {
-  min-width: 3px;
+  min-width: 2px;
   min-height: 24px;
   border-radius: 2px;
   background-color: rgba(255, 224, 32, 0.35);
@@ -236,33 +238,34 @@ box.forecast-header {
   margin-top: 4px;
 }
 
-/* Forecast width budget. Weather.tsx asks for
+/* Forecast width budget. The stock cells are
      50 + 100 + 55 + 50 + 55 + 55 = 365px
-   then adds the Rain% label (about 35px at 11pt bold). The old margins summed
-   to +8px, so the row demanded ~408px and dragged the left layer surface from
-   399px to 402px. These margins sum to -11px instead:
-     Weather -18, Temp -1, Hmd +7, Wind -5, Prec +6
-   leaving 365 - 11 + 35 = 389px of text, plus the 2px right gutter, inside
-   399px. The negative offsets only tighten the inter-column gaps; every cell
-   keeps its declared width-request and xalign=0 alignment. */
+   plus the Rain% label (41px at 10.5pt Iosevka), which is why the row needed
+   ~406px and dragged the left layer surface from 399px to 402px. GTK ignores
+   negative margins when measuring, so ColumnWindows.tsx trims the cells to
+   48 + 92 + 54 + 48 + 54 + 54 = 350px. These margins only tune the visual
+   gaps; they must sum to <= 3px or they add to the minimum. They sum to 0:
+     Weather -13, Temp +2, Hmd +8, Wind -3, Prec +6
+   leaving 350 + 0 + 41 = 391px of text, and Rain% hexpands to the 397px
+   content edge before the 2px gutter. */
 label.prec-col {
   margin-left: 6px;
 }
 
 label.hmd-col {
-  margin-left: 7px;
+  margin-left: 8px;
 }
 
 label.temp-col {
-  margin-left: -1px;
+  margin-left: 2px;
 }
 
 label.wind-col {
-  margin-left: -5px;
+  margin-left: -3px;
 }
 
 label.weather-col {
-  margin-left: -18px;
+  margin-left: -13px;
 }
 
 drawingarea.graph {
