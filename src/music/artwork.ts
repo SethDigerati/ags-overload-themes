@@ -1,7 +1,6 @@
-import { fetch } from "ags/fetch"
 import GLib from "gi://GLib?version=2.0"
 import { writeFile, exec } from "../util"
-import { getJson } from "./http"
+import { httpGet, httpGetJson, queryString } from "./http"
 
 export const DATA_DIR = "/tmp/ags/music"
 
@@ -69,14 +68,82 @@ export function coverPathFor(artist: string, track: string): string {
   return `${DATA_DIR}/cover_${hashStr(`${artist}|${track}`)}.jpg`
 }
 
-async function fetchItunesCover(artist: string, track: string, album: string): Promise<string> {
+// Negative cache: an art-less track is polled every few minutes, and without
+// this retried iTunes/CAA on each poll. TTL keeps a transient outage from
+// disabling artwork for the rest of the session.
+const artMisses = new Map<string, number>()
+const ART_MISS_TTL_MS = 30 * 60 * 1000
+
+function canRetryArt(dest: string): boolean {
+  const missedAt = artMisses.get(dest)
+  if (missedAt === undefined) return true
+  if (Date.now() - missedAt < ART_MISS_TTL_MS) return false
+  artMisses.delete(dest)
+  return true
+}
+
+// Lowercase, strip accents and punctuation, collapse spaces. Parenthetical
+// version tags are intentionally NOT stripped: "Creep (Acoustic)" is a
+// different recording from "Creep" and must not supply the requested cover.
+function normalized(name: string): string {
+  return name
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim()
+}
+
+type ItunesResult = {
+  artistName?: string
+  trackName?: string
+  collectionName?: string
+  artworkUrl100?: string
+}
+
+async function searchItunes(term: string, limit: number): Promise<ItunesResult[]> {
+  const url = `https://itunes.apple.com/search?${queryString({ term, entity: "song", limit })}`
+  const res = await httpGetJson<{ results?: ItunesResult[] }>(url)
+  return res.ok ? res.data?.results ?? [] : []
+}
+
+function upscaleArtwork(url: string): string {
+  return url.replace("100x100bb", "300x300bb")
+}
+
+// iTunes is the last-resort source, so it must not return another song's
+// cover. Search artist+track first and require both names to match exactly
+// after normalization; only fall back to the album query when the result is
+// from the requested release (same normalized album title).
+async function fetchItunesCover(
+  artist: string,
+  track: string,
+  album: string,
+): Promise<string> {
   try {
-    const query = album && album !== "Unknown" ? `${artist} ${album}` : `${artist} ${track}`
-    const data = await getJson<any>(
-      `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&entity=song&limit=1`,
+    const wantArtist = normalized(artist)
+    const wantTrack = normalized(track)
+    if (!wantArtist || !wantTrack) return ""
+
+    const songs = await searchItunes(`${artist} ${track}`, 8)
+    const exact = songs.find(
+      (r) =>
+        normalized(r.artistName ?? "") === wantArtist &&
+        normalized(r.trackName ?? "") === wantTrack &&
+        Boolean(r.artworkUrl100),
     )
-    const url = data?.results?.[0]?.artworkUrl100
-    if (url) return String(url).replace("100x100bb", "300x300bb")
+    if (exact?.artworkUrl100) return upscaleArtwork(exact.artworkUrl100)
+
+    const wantAlbum = normalized(album)
+    if (!wantAlbum) return ""
+    const release = await searchItunes(`${artist} ${album}`, 8)
+    const sameRelease = release.find(
+      (r) =>
+        normalized(r.artistName ?? "") === wantArtist &&
+        normalized(r.collectionName ?? "") === wantAlbum &&
+        Boolean(r.artworkUrl100),
+    )
+    return sameRelease?.artworkUrl100 ? upscaleArtwork(sameRelease.artworkUrl100) : ""
   } catch { /* ignore */ }
   return ""
 }
@@ -84,14 +151,12 @@ async function fetchItunesCover(artist: string, track: string, album: string): P
 async function downloadAndCache(url: string, dest: string): Promise<string> {
   if (!url) return ""
   try {
-    const res = await fetch(url)
-    if (!res || res.ok === false) return ""
-    const bytes = await res.bytes()
-    const arr = bytes?.toArray()
-    if (arr && arr.length > 1024) {
-      writeFile(dest, arr)
-      return dest
-    }
+    // Binary fetch goes through Soup as well: an iTunes artwork URL can carry
+    // escaped path segments, which `ags/fetch` would mangle into a 400.
+    const res = await httpGet(url)
+    if (!res.ok || !res.bytes || res.bytes.length <= 1024) return ""
+    writeFile(dest, res.bytes)
+    return dest
   } catch (e) {
     console.error("cover download error:", e)
   }
@@ -101,7 +166,7 @@ async function downloadAndCache(url: string, dest: string): Promise<string> {
 export type ArtworkRequest = {
   artist: string
   track: string
-  album: string
+  album?: string
   urls?: string[]
   caaId?: number
   caaReleaseMbid?: string
@@ -119,28 +184,32 @@ function caaUrls(req: ArtworkRequest): string[] {
   return urls
 }
 
-// Shared artwork pipeline: cached file -> provider URLs -> Cover Art Archive
-// -> iTunes. CAA redirects are followed by libsoup; no custom redirect code.
+// Shared artwork pipeline: cached file -> Cover Art Archive -> provider URLs
+// -> verified iTunes lookup. CAA is first because it is release-scoped, so it
+// cannot drift to a different recording the way a plain text search can.
+// CAA redirects are followed by libsoup; no custom redirect code.
 export async function resolveArtwork(req: ArtworkRequest): Promise<string> {
   const dest = coverPathFor(req.artist, req.track)
   if (isValidImageFile(dest)) return dest
-
-  for (const url of req.urls ?? []) {
-    const path = await downloadAndCache(url, dest)
-    if (path) return path
-  }
+  if (!canRetryArt(dest)) return ""
 
   for (const url of caaUrls(req)) {
     const path = await downloadAndCache(url, dest)
     if (path) return path
   }
 
-  const itunesUrl = await fetchItunesCover(req.artist, req.track, req.album)
+  for (const url of req.urls ?? []) {
+    const path = await downloadAndCache(url, dest)
+    if (path) return path
+  }
+
+  const itunesUrl = await fetchItunesCover(req.artist, req.track, req.album ?? "")
   if (itunesUrl) {
     const path = await downloadAndCache(itunesUrl, dest)
     if (path) return path
   }
 
+  artMisses.set(dest, Date.now())
   return ""
 }
 

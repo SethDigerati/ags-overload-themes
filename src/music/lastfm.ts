@@ -1,9 +1,11 @@
 import { env } from "../../config"
 import { resolveArtwork } from "./artwork"
-import { getJson, queryString } from "./http"
+import { httpGetJson, queryString, type JsonResponse } from "./http"
 import {
   assembleFeed,
-  formatDurationMs,
+  cleanName,
+  formatLastfmDuration,
+  playKey,
   samePlay,
   type MusicProvider,
   type ProviderFeed,
@@ -55,7 +57,8 @@ type CachedInfo = {
 }
 
 // track.getInfo / artist.getInfo are per-song constants, so fetch once per
-// song instead of on every poll.
+// song instead of on every poll. Empty results are never stored: a failed
+// lookup must be retried, not remembered as "this song has no metadata".
 const infoCache = new Map<string, CachedInfo>()
 
 // Largest usable artwork URL first; skips empties and the stock placeholder.
@@ -72,14 +75,21 @@ function isNowPlaying(t: LastfmTrack): boolean {
   return t["@attr"]?.nowplaying === "true"
 }
 
-function normalize(t: LastfmTrack, image: string): Track {
+// Returns null instead of a track with placeholder metadata: a row without a
+// real artist and title is suppressed, never rendered as "Unknown".
+function normalize(t: LastfmTrack): Track | null {
+  const artist = cleanName(t.artist?.["#text"])
+  const title = cleanName(t.name)
+  if (!artist || !title) return null
+  const nowPlaying = isNowPlaying(t)
   const uts = Number(t.date?.uts)
   return {
-    artist: t.artist?.["#text"] || "Unknown",
-    track: t.name || "Unknown",
-    album: t.album?.["#text"] || "Unknown",
-    image,
-    listenedAt: Number.isFinite(uts) && uts > 0 ? uts : undefined,
+    artist,
+    track: title,
+    album: cleanName(t.album?.["#text"]),
+    image: "",
+    listenedAt: !nowPlaying && Number.isFinite(uts) && uts > 0 ? uts : undefined,
+    nowPlaying,
     recordingMbid: t.mbid || undefined,
     source: "lastfm",
   }
@@ -89,87 +99,186 @@ function cacheKey(track: Pick<Track, "artist" | "track">): string {
   return `${track.artist}|${track.track}`
 }
 
-let enrichWarned = false
+// ── Capability state ───────────────────────────────────────────────────────
+// Since 2026-12 Last.fm answers every non-scrobble method with
+// `{"error":33,"message":"Pro Required"}` on a free key. isConfigured() still
+// means "credentials exist"; this state means "the API actually works".
+
+export type CapabilityState = "unknown" | "ok" | "unavailable"
+const PROBE_RETRY_MS = 10 * 60 * 1000
+
+let capability: CapabilityState = "unknown"
+let capabilityAt = 0
+let capabilityReason = ""
+let probeInFlight: Promise<boolean> | null = null
+
+export function getLastfmState(): { state: CapabilityState; reason: string } {
+  return { state: capability, reason: capabilityReason }
+}
+
+function markOk(): void {
+  capability = "ok"
+  capabilityAt = Date.now()
+  capabilityReason = ""
+}
+
+function markUnavailable(reason: string): void {
+  if (capability !== "unavailable" || capabilityReason !== reason) {
+    console.warn(`lastfm: unavailable (${reason})`)
+  }
+  capability = "unavailable"
+  capabilityAt = Date.now()
+  capabilityReason = reason
+}
+
+function isApiError(payload: unknown): string | null {
+  const body = payload as { error?: number | string; message?: string } | null
+  if (!body || body.error === undefined || body.error === null) return null
+  return body.message ? `error ${body.error}: ${body.message}` : `error ${body.error}`
+}
+
+function callLastfm<T>(
+  params: Record<string, string | number | undefined>,
+): Promise<JsonResponse<T>> {
+  return (async () => {
+    if (!API_KEY || !USERNAME) {
+      return { ok: false, status: 0, data: null, error: "credentials missing" }
+    }
+    const res = await httpGetJson<T>(
+      `${BASE}?${queryString({ ...params, api_key: API_KEY, format: "json" })}`,
+    )
+    // Check the body before the status: Last.fm returns error payloads with
+    // HTTP 403, and the payload is the only useful diagnosis.
+    const apiError = isApiError(res.data)
+    if (apiError) {
+      markUnavailable(apiError)
+      return { ok: false, status: res.status, data: null, error: apiError }
+    }
+    // A single transient failure (DNS, 5xx, one bad endpoint) must not
+    // disable the whole provider; the probe is what decides availability.
+    if (!res.ok) return res
+    if (capability !== "ok") markOk()
+    return res
+  })()
+}
+
+// Capability probe: one cheap recent-tracks call. A failed probe keeps the
+// provider out of auto-selection for PROBE_RETRY_MS, then retries.
+export async function probeLastfm(): Promise<boolean> {
+  if (!API_KEY || !USERNAME) {
+    if (capability !== "unavailable" || capabilityReason !== "credentials missing") {
+      markUnavailable("credentials missing")
+    }
+    return false
+  }
+  if (capability === "ok") return true
+  if (capability === "unavailable" && Date.now() - capabilityAt < PROBE_RETRY_MS) {
+    return false
+  }
+  if (probeInFlight) return probeInFlight
+
+  probeInFlight = (async () => {
+    const res = await callLastfm<RecentTracksResponse>({
+      method: "user.getrecenttracks",
+      user: USERNAME,
+      limit: 1,
+    })
+    if (res.ok && res.data?.recenttracks) return true
+    markUnavailable(res.error ?? "recenttracks unavailable")
+    return false
+  })()
+  try {
+    return await probeInFlight
+  } finally {
+    probeInFlight = null
+  }
+}
+
+// ── Enrichment ─────────────────────────────────────────────────────────────
+
+function applyInfo(track: Track, info: CachedInfo, fillMissingOnly: boolean): void {
+  if (info.duration && (!fillMissingOnly || !track.duration)) track.duration = info.duration
+  if (info.playcount && (!fillMissingOnly || !track.playcount)) track.playcount = info.playcount
+  if (info.artistPlaycount && (!fillMissingOnly || !track.artistPlaycount)) {
+    track.artistPlaycount = info.artistPlaycount
+  }
+}
 
 export async function enrich(track: Track, fillMissingOnly = false): Promise<void> {
   const key = cacheKey(track)
   const cached = infoCache.get(key)
   if (cached) {
-    if (cached.duration && (!fillMissingOnly || !track.duration)) track.duration = cached.duration
-    if (cached.playcount && (!fillMissingOnly || !track.playcount)) track.playcount = cached.playcount
-    if (cached.artistPlaycount && (!fillMissingOnly || !track.artistPlaycount)) track.artistPlaycount = cached.artistPlaycount
+    applyInfo(track, cached, fillMissingOnly)
     return
   }
 
+  if (!(await probeLastfm())) return
+
   try {
-    const infoUrl = `${BASE}?${queryString({
-      method: "track.getInfo",
-      artist: track.artist,
-      track: track.track,
-      api_key: API_KEY,
-      format: "json",
-    })}`
-    const artistUrl = `${BASE}?${queryString({
-      method: "artist.getInfo",
-      artist: track.artist,
-      user: USERNAME,
-      api_key: API_KEY,
-      format: "json",
-    })}`
     const [info, artist] = await Promise.all([
-      getJson<TrackInfoResponse>(infoUrl),
-      getJson<ArtistInfoResponse>(artistUrl),
+      callLastfm<TrackInfoResponse>({
+        method: "track.getInfo",
+        artist: track.artist,
+        track: track.track,
+        username: USERNAME,
+      }),
+      callLastfm<ArtistInfoResponse>({
+        method: "artist.getInfo",
+        artist: track.artist,
+        username: USERNAME,
+      }),
     ])
-    if (!info && !artist) return
 
-    const duration = formatDurationMs(Number(info?.track?.duration))
-    if (duration && (!fillMissingOnly || !track.duration)) track.duration = duration
+    // `duration` is seconds on this endpoint; keep the unit explicit.
+    const infoTrack = info.data?.track
+    const duration = infoTrack?.duration
+      ? formatLastfmDuration(Number(infoTrack.duration))
+      : undefined
+    const playcount = infoTrack?.userplaycount
+    const artistPlaycount = artist.data?.artist?.stats?.userplaycount
 
-    const playcount = info?.track?.userplaycount
-    if (playcount !== undefined && playcount !== null && String(playcount) !== "" && (!fillMissingOnly || !track.playcount)) {
-      track.playcount = String(playcount)
+    const resolved: CachedInfo = {}
+    if (duration) resolved.duration = duration
+    if (playcount !== undefined && playcount !== null && String(playcount) !== "") {
+      resolved.playcount = String(playcount)
+    }
+    if (
+      artistPlaycount !== undefined &&
+      artistPlaycount !== null &&
+      String(artistPlaycount) !== ""
+    ) {
+      resolved.artistPlaycount = String(artistPlaycount)
     }
 
-    const artistPlaycount = artist?.artist?.stats?.userplaycount
-    if (artistPlaycount !== undefined && artistPlaycount !== null && String(artistPlaycount) !== "" && (!fillMissingOnly || !track.artistPlaycount)) {
-      track.artistPlaycount = String(artistPlaycount)
-    }
+    applyInfo(track, resolved, fillMissingOnly)
+    // Only cache a result that actually resolved something.
+    if (Object.keys(resolved).length > 0) infoCache.set(key, resolved)
 
-    if (!track.image && info?.track?.album?.image) {
+    if (!track.image && infoTrack?.album?.image) {
       const image = await resolveArtwork({
         artist: track.artist,
         track: track.track,
         album: track.album,
-        urls: pickImageUrls(info.track.album),
+        urls: pickImageUrls({ image: infoTrack.album.image }),
       })
       if (image) track.image = image
     }
   } catch (e) {
     console.error("lastfm enrich:", e)
   }
-
-  infoCache.set(key, {
-    duration: track.duration,
-    playcount: track.playcount,
-    artistPlaycount: track.artistPlaycount,
-  })
 }
 
 export async function enrichFeed(feed: ProviderFeed): Promise<ProviderFeed> {
-  if (!API_KEY || !USERNAME) {
-    if (!enrichWarned) {
-      enrichWarned = true
-      console.warn("lastfm enrichment: skipped (credentials missing)")
-    }
-    return feed
-  }
+  if (!(await probeLastfm())) return feed
 
   try {
-    const tracks = await Promise.all(feed.tracks.map(async (track) => {
-      const copy = { ...track }
-      await enrich(copy, true)
-      return copy
-    }))
+    const tracks = await Promise.all(
+      feed.tracks.map(async (track) => {
+        const copy = { ...track }
+        await enrich(copy, true)
+        return copy
+      }),
+    )
     const nowPlaying = feed.nowPlaying
       ? tracks.find((track) => samePlay(track, feed.nowPlaying!)) ?? { ...feed.nowPlaying }
       : null
@@ -183,42 +292,48 @@ export async function enrichFeed(feed: ProviderFeed): Promise<ProviderFeed> {
   }
 }
 
+// ── Feed ──────────────────────────────────────────────────────────────────
+
 async function fetchFeed(): Promise<ProviderFeed> {
-  const url = `${BASE}?${queryString({
+  const res = await callLastfm<RecentTracksResponse>({
     method: "user.getrecenttracks",
     user: USERNAME,
-    api_key: API_KEY,
-    format: "json",
     limit: 4,
-  })}`
-  const data = await getJson<RecentTracksResponse>(url)
-  if (!data?.recenttracks) throw new Error("lastfm recenttracks unavailable")
+  })
+  if (!res.ok || !res.data?.recenttracks) {
+    throw new Error(res.error ?? "recenttracks unavailable")
+  }
 
-  const raw = data.recenttracks.track
+  const raw = res.data.recenttracks.track
   if (!raw) return { nowPlaying: null, tracks: [], playback: "paused" }
   const items = Array.isArray(raw) ? raw : [raw]
 
-  const all = await Promise.all(
-    items.slice(0, 4).map(async (t) => {
-      const artist = t.artist?.["#text"] || "Unknown"
-      const track = t.name || "Unknown"
-      const album = t.album?.["#text"] || "Unknown"
-      const image = await resolveArtwork({
-        artist,
-        track,
-        album,
-        urls: pickImageUrls(t),
-      })
-      return { track: normalize(t, image), nowPlaying: isNowPlaying(t) }
-    }),
-  )
+  const urlsByKey = new Map<string, string[]>()
+  const entries: Track[] = []
+  for (const t of items.slice(0, 4)) {
+    const track = normalize(t)
+    if (!track) continue
+    urlsByKey.set(playKey(track), pickImageUrls(t))
+    entries.push(track)
+  }
 
-  const nowPlaying = all.find((entry) => entry.nowPlaying)?.track ?? null
-  const recent = all.filter((entry) => !entry.nowPlaying).map((entry) => entry.track)
+  const nowPlaying = entries.find((track) => track.nowPlaying) ?? null
+  const recent = entries.filter((track) => !track.nowPlaying)
   const display = assembleFeed(nowPlaying, recent)
 
-  // Enrich only the tracks that will actually be rendered.
-  await Promise.all(display.map(enrich))
+  // Artwork and enrichment run only for rows that survive MAX_TRACKS;
+  // pruned entries must not trigger downloads.
+  await Promise.all(
+    display.map(async (track) => {
+      track.image = await resolveArtwork({
+        artist: track.artist,
+        track: track.track,
+        album: track.album,
+        urls: urlsByKey.get(playKey(track)) ?? [],
+      })
+    }),
+  )
+  await Promise.all(display.map((track) => enrich(track)))
 
   return { nowPlaying, tracks: display, playback: nowPlaying ? "playing" : "paused" }
 }
@@ -227,5 +342,6 @@ export const lastfm: MusicProvider = {
   id: "lastfm",
   label: "Last.fm",
   isConfigured: () => Boolean(API_KEY && USERNAME),
+  probe: probeLastfm,
   fetchFeed,
 }
