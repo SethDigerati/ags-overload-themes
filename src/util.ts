@@ -16,6 +16,14 @@ export type ExecResult = {
 }
 
 /**
+ * Hard ceiling for a single subprocess. Every caller here is a stat probe
+ * (`ps`, `df`, `lsblk`, `ping`, `iw`, `nmcli`, `lspci`) that finishes in well
+ * under a second, so 30s only ever trips on a genuinely wedged child and stops
+ * it from pinning a slot in the async collector forever.
+ */
+const EXEC_TIMEOUT_MS = 30000
+
+/**
  * Run a command asynchronously and *always* resolve, never reject.
  *
  * `ags/process`'s `execAsync` rejects on a non-zero exit and throws the stdout
@@ -23,10 +31,26 @@ export type ExecResult = {
  * failing (e.g. `ping` exits 1 on partial packet loss but still prints valid
  * rtt/loss numbers). This returns the exit status alongside whatever was
  * written, so callers can decide what a failure means for them.
+ *
+ * A child that outlives `timeoutMs` is SIGKILLed and reported as
+ * `{ ok: false, out: "", err: "timeout" }`. Pass 0 to disable the bound.
  */
-export function execAsyncRaw(argv: string[]): Promise<ExecResult> {
+export function execAsyncRaw(argv: string[], timeoutMs: number = EXEC_TIMEOUT_MS): Promise<ExecResult> {
   return new Promise<ExecResult>((resolve) => {
     let proc: Gio.Subprocess
+    let settled = false
+    let timeoutId = 0
+
+    const finish = (res: ExecResult) => {
+      if (settled) return
+      settled = true
+      if (timeoutId) {
+        GLib.source_remove(timeoutId)
+        timeoutId = 0
+      }
+      resolve(res)
+    }
+
     try {
       // Throws synchronously when the binary is missing from PATH
       proc = Gio.Subprocess.new(
@@ -34,22 +58,31 @@ export function execAsyncRaw(argv: string[]): Promise<ExecResult> {
         Gio.SubprocessFlags.STDERR_PIPE | Gio.SubprocessFlags.STDOUT_PIPE,
       )
     } catch {
-      resolve({ ok: false, out: "", err: "" })
+      finish({ ok: false, out: "", err: "" })
       return
     }
 
     proc.communicate_utf8_async(null, null, (_p, res) => {
       try {
         const [, out, err] = proc.communicate_utf8_finish(res)
-        resolve({
+        finish({
           ok: proc.get_successful(),
           out: (out ?? "").trim(),
           err: (err ?? "").trim(),
         })
       } catch {
-        resolve({ ok: false, out: "", err: "" })
+        finish({ ok: false, out: "", err: "" })
       }
     })
+
+    if (timeoutMs > 0) {
+      timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, timeoutMs, () => {
+        timeoutId = 0
+        try { proc.force_exit() } catch { /* already gone */ }
+        finish({ ok: false, out: "", err: "timeout" })
+        return GLib.SOURCE_REMOVE
+      })
+    }
   })
 }
 
