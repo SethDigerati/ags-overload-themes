@@ -54,6 +54,8 @@ type CachedInfo = {
   duration?: string
   playcount?: string
   artistPlaycount?: string
+  /** One of the two lookups failed: reuse what we have, but retry later. */
+  partial?: boolean
 }
 
 // track.getInfo / artist.getInfo are per-song constants, so fetch once per
@@ -209,7 +211,9 @@ export async function enrich(track: Track, fillMissingOnly = false): Promise<voi
   const cached = infoCache.get(key)
   if (cached) {
     applyInfo(track, cached, fillMissingOnly)
-    return
+    // A complete entry is final; a partial one is retried on the next poll so
+    // one failed request cannot permanently pin a song's metadata.
+    if (!cached.partial) return
   }
 
   if (!(await probeLastfm())) return
@@ -251,8 +255,14 @@ export async function enrich(track: Track, fillMissingOnly = false): Promise<voi
     }
 
     applyInfo(track, resolved, fillMissingOnly)
-    // Only cache a result that actually resolved something.
-    if (Object.keys(resolved).length > 0) infoCache.set(key, resolved)
+    // Only cache a result that actually resolved something. A failed half is
+    // marked partial so the next poll retries it.
+    if (Object.keys(resolved).length > 0) {
+      infoCache.set(key, {
+        ...resolved,
+        partial: !info.ok || !artist.ok,
+      })
+    }
 
     if (!track.image && infoTrack?.album?.image) {
       const image = await resolveArtwork({

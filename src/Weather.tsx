@@ -10,7 +10,9 @@ const API_KEY = env.WEATHER_API_KEY || ""
 const ICON_DIR = `${projectRoot}/assets/icons/`
 const LOCATION_CACHE = "/tmp/ags/weather/location.json"
 const REQUEST_TIMEOUT_MS = 10_000
-const LOCATION_REFRESH_COOLDOWN_MS = 60_000
+// Long enough to collapse the startup burst, short enough that a reconnect
+// after a failed lookup still retries promptly.
+const LOCATION_REFRESH_COOLDOWN_MS = 5_000
 const STALE_AFTER_MS = 30 * 60_000
 
 const CARDINALS = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
@@ -883,14 +885,19 @@ async function fetchForecast() {
 // three location refreshes nearly simultaneously (explicit init, the interval's
 // immediate tick and the NetworkMonitor event), each racing the others.
 let updateInFlight: Promise<void> | null = null
+let activeRefresh = false
 let queuedRefresh = false
 let lastLocationRefresh = 0
 
 async function updateWeather(refreshLocation = false): Promise<void> {
   if (updateInFlight) {
-    if (refreshLocation) queuedRefresh = true
+    // If the running update already includes location detection, a second
+    // forced request would only repeat it.
+    if (refreshLocation && !activeRefresh) queuedRefresh = true
     return updateInFlight
   }
+
+  activeRefresh = refreshLocation || !latLon().lat
 
   updateInFlight = (async () => {
     const recentlyRefreshed = lastLocationRefresh > 0
@@ -927,6 +934,7 @@ async function updateWeather(refreshLocation = false): Promise<void> {
     await updateInFlight
   } finally {
     updateInFlight = null
+    activeRefresh = false
     if (queuedRefresh) {
       queuedRefresh = false
       updateWeather(true).catch((e) => console.error("weather refresh:", e))
