@@ -1,9 +1,10 @@
 import GLib from "gi://GLib?version=2.0"
 import { env } from "../../config"
 import { resolveArtwork } from "./artwork"
-import { getJson, queryString } from "./http"
+import { httpGetJson } from "./http"
 import {
   assembleFeed,
+  cleanName,
   formatDurationMs,
   type MusicProvider,
   type ProviderFeed,
@@ -28,6 +29,9 @@ type ListenBrainzMetadata = {
   release_name?: string
   additional_info?: { duration_ms?: number | string; recording_mbid?: string }
   mbid_mapping?: {
+    artist_credit_name?: string
+    recording_name?: string
+    release_name?: string
     caa_id?: number | string
     caa_release_mbid?: string
     release_mbid?: string
@@ -62,36 +66,42 @@ function durationMs(listen: ListenBrainzListen): number | undefined {
   return Number.isFinite(value) && value > 0 ? value : undefined
 }
 
-async function toTrack(listen: ListenBrainzListen): Promise<Track> {
+// Metadata only: no artwork here, so a row pruned by MAX_TRACKS never causes
+// a download. Names fall back to the MusicBrainz mapping, never to "Unknown".
+function toTrack(listen: ListenBrainzListen): Track | null {
   const metadata = listen.track_metadata
-  const artist = metadata?.artist_name || "Unknown"
-  const track = metadata?.track_name || "Unknown"
-  const album = metadata?.release_name || "Unknown"
   const mapping = metadata?.mbid_mapping
-  const caaId = Number(mapping?.caa_id)
-  const duration = durationMs(listen)
+  const artist = cleanName(metadata?.artist_name) ?? cleanName(mapping?.artist_credit_name)
+  const track = cleanName(metadata?.track_name) ?? cleanName(mapping?.recording_name)
+  if (!artist || !track) return null
+
   const recordingMbid =
     metadata?.additional_info?.recording_mbid || mapping?.recording_mbid || undefined
-
-  const image = await resolveArtwork({
-    artist,
-    track,
-    album,
-    caaId: Number.isFinite(caaId) && caaId > 0 ? caaId : undefined,
-    caaReleaseMbid: mapping?.caa_release_mbid,
-    releaseMbid: mapping?.release_mbid,
-  })
+  const duration = durationMs(listen)
 
   return {
     artist,
     track,
-    album,
-    image,
+    album: cleanName(metadata?.release_name) ?? cleanName(mapping?.release_name),
+    image: "",
     duration: duration ? formatDurationMs(duration) : undefined,
     listenedAt: Number.isFinite(listen.listened_at) ? listen.listened_at : undefined,
     recordingMbid,
     source: "listenbrainz",
   }
+}
+
+async function loadArtwork(track: Track, listen: ListenBrainzListen): Promise<void> {
+  const mapping = listen.track_metadata?.mbid_mapping
+  const caaId = Number(mapping?.caa_id)
+  track.image = await resolveArtwork({
+    artist: track.artist,
+    track: track.track,
+    album: track.album,
+    caaId: Number.isFinite(caaId) && caaId > 0 ? caaId : undefined,
+    caaReleaseMbid: mapping?.caa_release_mbid,
+    releaseMbid: mapping?.release_mbid,
+  })
 }
 
 // `playing-now` has no listened_at, so its inserted_at is the only freshness
@@ -136,12 +146,14 @@ type NowPlayingResult =
 async function fetchNow(): Promise<NowPlayingResult> {
   const url = `${BASE}/1/user/${encodeURIComponent(USERNAME)}/playing-now`
   try {
-    const data = await getJson<PlayingNowResponse>(url, requestHeaders())
-    if (!data) {
-      console.error("music[listenbrainz] playing-now unavailable")
+    const res = await httpGetJson<PlayingNowResponse>(url, requestHeaders())
+    if (!res.ok) {
+      console.error(
+        `music[listenbrainz] playing-now unavailable (${res.error ?? `HTTP ${res.status}`})`,
+      )
       return { status: "unknown" }
     }
-    const listen = data.payload?.listens?.[0]
+    const listen = res.data?.payload?.listens?.[0]
     return listen ? { status: "playing", listen } : { status: "paused" }
   } catch (e) {
     console.error("music[listenbrainz] playing-now:", e)
@@ -150,10 +162,12 @@ async function fetchNow(): Promise<NowPlayingResult> {
 }
 
 async function fetchRecent(): Promise<ListenBrainzListen[]> {
-  const url = `${BASE}/1/user/${encodeURIComponent(USERNAME)}/listens?${queryString({ count: 4 })}`
-  const data = await getJson<ListensResponse>(url, requestHeaders())
-  if (!data?.payload?.listens) throw new Error("listenbrainz listens unavailable")
-  return data.payload.listens
+  const url = `${BASE}/1/user/${encodeURIComponent(USERNAME)}/listens?count=4`
+  const res = await httpGetJson<ListensResponse>(url, requestHeaders())
+  if (!res.ok || !res.data?.payload?.listens) {
+    throw new Error(`listenbrainz listens unavailable (${res.error ?? `HTTP ${res.status}`})`)
+  }
+  return res.data.payload.listens
 }
 
 function delay(ms: number): Promise<void> {
@@ -173,6 +187,7 @@ async function fetchFeed(): Promise<ProviderFeed> {
   const recent = await fetchRecent()
 
   let nowPlaying: Track | null = null
+  let nowPlayingListen: ListenBrainzListen | null = null
   let playback: ProviderFeed["playback"] = "unknown"
   let nowPlayingSince: number | undefined
 
@@ -183,10 +198,17 @@ async function fetchFeed(): Promise<ProviderFeed> {
       recent,
     )
     if (freshness === "fresh") {
-      nowPlaying = await toTrack(nowResult.listen)
-      playback = "playing"
-      const inserted = Number(nowResult.listen.inserted_at)
-      nowPlayingSince = Number.isFinite(inserted) ? inserted : undefined
+      nowPlaying = toTrack(nowResult.listen)
+      if (nowPlaying) {
+        nowPlayingListen = nowResult.listen
+        nowPlaying.nowPlaying = true
+        const inserted = Number(nowResult.listen.inserted_at)
+        if (Number.isFinite(inserted) && inserted > 0) {
+          nowPlaying.startedAt = inserted
+          nowPlayingSince = inserted
+        }
+        playback = "playing"
+      }
     } else if (freshness === "stale") {
       playback = "paused"
     }
@@ -194,8 +216,25 @@ async function fetchFeed(): Promise<ProviderFeed> {
     playback = "paused"
   }
 
-  const recentTracks = await Promise.all(recent.slice(0, 4).map(toTrack))
+  const listensByTrack = new Map<Track, ListenBrainzListen>()
+  const recentTracks: Track[] = []
+  for (const listen of recent.slice(0, 4)) {
+    const track = toTrack(listen)
+    if (!track) continue
+    listensByTrack.set(track, listen)
+    recentTracks.push(track)
+  }
+  if (nowPlaying && nowPlayingListen) listensByTrack.set(nowPlaying, nowPlayingListen)
+
   const display = assembleFeed(nowPlaying, recentTracks)
+
+  // Artwork only for rows that survived MAX_TRACKS.
+  await Promise.all(
+    display.map(async (track) => {
+      const listen = listensByTrack.get(track)
+      if (listen) await loadArtwork(track, listen)
+    }),
+  )
 
   return { nowPlaying, tracks: display, playback, nowPlayingSince }
 }

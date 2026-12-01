@@ -5,11 +5,16 @@ export type PlaybackState = "playing" | "paused" | "unknown"
 export type Track = {
   artist: string
   track: string
-  album: string
+  album?: string
   duration?: string
   playcount?: string
   artistPlaycount?: string
+  /** Unix seconds of the scrobble that produced this row. */
   listenedAt?: number
+  /** Unix seconds the now-playing item started (provider `inserted_at`). */
+  startedAt?: number
+  /** This row is the live now-playing item, not a finished scrobble. */
+  nowPlaying?: boolean
   recordingMbid?: string
   source?: SourceId
   image: string
@@ -26,15 +31,35 @@ export interface MusicProvider {
   id: SourceId
   label: string
   isConfigured(): boolean
+  /**
+   * Cheap capability check. Used to avoid auto-selecting a provider whose
+   * credentials exist but whose API now rejects every call (Last.fm error 33).
+   */
+  probe?(): Promise<boolean>
   fetchFeed(): Promise<ProviderFeed>
 }
 
 export const MAX_TRACKS = 3
 
+// Last.fm reports `track.getInfo` duration as seconds; ListenBrainz reports
+// `duration_ms`. Two formatters, two explicit units, no silent mixing.
+export function formatDurationSec(seconds: number): string | undefined {
+  if (!Number.isFinite(seconds) || seconds <= 0) return undefined
+  const total = Math.floor(seconds)
+  return `${Math.floor(total / 60)}:${(total % 60).toString().padStart(2, "0")}`
+}
+
 export function formatDurationMs(ms: number): string | undefined {
   if (!Number.isFinite(ms) || ms <= 0) return undefined
-  const total = Math.floor(ms / 1000)
-  return `${Math.floor(total / 60)}:${(total % 60).toString().padStart(2, "0")}`
+  return formatDurationSec(ms / 1000)
+}
+
+// Last.fm's documented unit is milliseconds, but some endpoints/mirrors hand
+// back seconds. Anything past 10 000 cannot be a track length in seconds, so
+// it is milliseconds; everything else is treated as seconds.
+export function formatLastfmDuration(value: number): string | undefined {
+  if (!Number.isFinite(value) || value <= 0) return undefined
+  return value >= 10_000 ? formatDurationMs(value) : formatDurationSec(value)
 }
 
 export function formatRelativeTime(unixSeconds: number, nowMs: number): string {
@@ -46,6 +71,18 @@ export function formatRelativeTime(unixSeconds: number, nowMs: number): string {
   const hours = Math.floor(minutes / 60)
   if (hours < 24) return `${hours}h ago`
   return `${Math.floor(hours / 24)}d ago`
+}
+
+// Provider payloads use literal placeholder strings for missing metadata.
+// They must never reach the widget: rows are suppressed instead of showing
+// "Unknown"/"N/A".
+const EMPTY_NAMES = new Set(["unknown", "n/a", "na", "null", "undefined", "-", "—"])
+
+export function cleanName(value?: string | null): string | undefined {
+  const text = (value ?? "").trim()
+  if (!text) return undefined
+  if (EMPTY_NAMES.has(text.toLowerCase())) return undefined
+  return text
 }
 
 export type DisplayField = "duration" | "played" | "plays" | "artist_plays"
@@ -123,7 +160,7 @@ export function feedSignature(
   const fields = (t: Track) => [
     t.artist,
     t.track,
-    t.album,
+    t.album ?? "",
     t.image,
     t.duration ?? "",
     t.playcount ?? "",
@@ -131,6 +168,8 @@ export function feedSignature(
     t.recordingMbid ?? "",
     t.source ?? "",
     t.listenedAt ?? 0,
+    t.startedAt ?? 0,
+    t.nowPlaying ? 1 : 0,
   ]
   return JSON.stringify({
     nowPlaying: nowPlaying ? fields(nowPlaying) : null,
