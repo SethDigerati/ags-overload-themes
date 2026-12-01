@@ -57,7 +57,9 @@ export const graphs = {
   diskWrite: true,
 }
 
-export const defaultInterface = "wlan0"
+// Optional interface override. Leave empty to use whatever owns the default
+// route (see data.ts), which keeps the widget correct on Ethernet-only hosts.
+export const defaultInterface = env.DEFAULT_INTERFACE || ""
 
 export const rightColumnWidgets = ["SystemBox", "CpuBox", "MemoryBox", "GpuBox"]
 export const leftColumnWidgets = ["NetworkBox", "MusicBox", "WeatherBox", "MarketBox", "QuoteBox",]

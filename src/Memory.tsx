@@ -14,6 +14,16 @@ import { Graph } from "./Graph"
 import { Levelbar } from "./Levelbar"
 import { graphs } from "../config"
 
+// data.ts leaves this empty while lsblk runs and may fall back to "No block
+// devices"; a literal "N/A" must never reach the label.
+const storageText = createComputed(() => {
+  const raw = String(storageDevices() ?? "").trim()
+  const s = raw.toLowerCase()
+  if (!raw || s.startsWith("loading")) return "Scanning block devices…"
+  if (/^(n\/?a|unknown|not configured)$/.test(s)) return "Storage list unavailable"
+  return raw
+})
+
 export function MemoryBox() {
   return (
     <box orientation={Gtk.Orientation.VERTICAL} widthRequest={399}>
@@ -79,7 +89,7 @@ export function MemoryBox() {
       </box>
       <label wrap xalign={0} class="section-header" label="STORAGE DEVICES" />
       <box class="hr-line" />
-      <label xalign={0} ellipsize={3} maxWidthChars={55} class="gray3" label={createComputed(() => storageDevices() || "N/A")} />
+      <label xalign={0} ellipsize={3} maxWidthChars={55} class="gray3" label={storageText} />
     </box>
   )
 }

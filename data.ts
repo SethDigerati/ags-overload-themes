@@ -1,6 +1,6 @@
 import { createState } from "ags"
 import { interval, timeout } from "ags/time"
-import { readFile, setIfChanged, execAsyncFast, execAsyncRaw } from "./src/util"
+import { readFile, setIfChanged, execAsyncFast, execAsyncRaw, sharedDecoder } from "./src/util"
 import UPower from "gi://UPowerGlib?version=1.0"
 import Gio from "gi://Gio?version=2.0"
 import GLib from "gi://GLib?version=2.0"
@@ -13,6 +13,49 @@ const networkMonitor = Gio.NetworkMonitor.get_default()
 export function getNetworkAvailable(): boolean {
   try { return networkMonitor.get_network_available() }
   catch { return true }
+}
+
+/** Interface that owns the IPv4 default route, read straight from the kernel. */
+function detectDefaultIface(): string {
+  let best = ""
+  let bestMetric = Infinity
+  for (const line of readSys("/proc/net/route").split("\n").slice(1)) {
+    const p = line.trim().split(/\s+/)
+    // Destination 00000000 + RTF_UP (0x1); lowest metric wins.
+    if (p.length < 8 || p[1] !== "00000000") continue
+    const flags = parseInt(p[3], 16) || 0
+    if (!(flags & 0x1)) continue
+    const metric = parseInt(p[6]) || 0
+    if (metric < bestMetric) { bestMetric = metric; best = p[0] }
+  }
+  return best
+}
+
+const VIRTUAL_IFACE = /^(lo|virbr|docker|veth|br-|tap|tun|wg|zt)/
+
+/** Last resort: a real NIC that is up, else any real NIC. */
+function fallbackIface(): string {
+  let candidate = ""
+  for (const name of listDir("/sys/class/net")) {
+    if (VIRTUAL_IFACE.test(name)) continue
+    if (!GLib.file_test(`/sys/class/net/${name}/device`, GLib.FileTest.EXISTS)) continue
+    if (readSys(`/sys/class/net/${name}/operstate`) === "up") return name
+    if (!candidate) candidate = name
+  }
+  return candidate
+}
+
+/** Config override wins; otherwise follow the default route. */
+function resolveNetIface(): string {
+  return defaultInterface || detectDefaultIface() || fallbackIface()
+}
+
+function isWirelessIface(iface: string): boolean {
+  if (!iface) return false
+  try {
+    return GLib.file_test(`/sys/class/net/${iface}/wireless`, GLib.FileTest.EXISTS)
+      || GLib.file_test(`/sys/class/net/${iface}/phy80211`, GLib.FileTest.EXISTS)
+  } catch { return false }
 }
 
 function readSys(path: string): string {
@@ -41,6 +84,53 @@ function dashes(n: number): string {
   return n > 0 ? "-".repeat(n) : ""
 }
 
+/** Decode the `\xNN` byte escapes that `iw` and `lsblk` emit for odd chars. */
+function decodeEscapes(s: string): string {
+  if (!s.includes("\\x")) return s
+  const bytes: number[] = []
+  const pushUtf8 = (cp: number) => {
+    if (cp < 0x80) bytes.push(cp)
+    else if (cp < 0x800) bytes.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f))
+    else if (cp < 0x10000) bytes.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f))
+    else bytes.push(
+      0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3f),
+      0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f),
+    )
+  }
+  for (let i = 0; i < s.length; i++) {
+    const m = s.slice(i, i + 4).match(/^\\x([0-9a-f]{2})$/i)
+    if (m) {
+      bytes.push(parseInt(m[1], 16))
+      i += 3
+      continue
+    }
+    const cp = s.codePointAt(i) ?? 0
+    pushUtf8(cp)
+    if (cp > 0xffff) i++
+  }
+  try { return sharedDecoder.decode(new Uint8Array(bytes)) }
+  catch { return s }
+}
+
+/**
+ * `lsblk` joins several mountpoints with a literal `\x0a` in its plain
+ * (non-JSON) output. Render the shortest one plus a `+N` overflow marker so a
+ * four-mount partition cannot blow out the row.
+ */
+function mountpointLabel(cell: string): string {
+  if (!cell) return ""
+  const all = cell
+    .split(/\\x0a/i)
+    .flatMap(part => decodeEscapes(part).split("\n"))
+    .map(part => part.trim())
+    .filter(Boolean)
+  if (!all.length) return ""
+  let first = all[0]
+  for (const candidate of all) if (candidate.length < first.length) first = candidate
+  const label = all.length > 1 ? `${first} +${all.length - 1}` : first
+  return label.length > 22 ? `${label.slice(0, 19)}...` : label
+}
+
 function formatLsblk(out: string): string {
   const lines: string[] = []
   for (const raw of out.split("\n")) {
@@ -52,8 +142,9 @@ function formatLsblk(out: string): string {
       n += dashes(17 - n.length)
       lines.push(`${n}(${size})`)
     } else if (type === "part") {
-      let mnt = parts[3] || ""
-      if (mnt.length > 20) mnt = `${mnt.slice(0, 17)}...`
+      // Everything after the size/type columns is the mountpoint cell; a
+      // mountpoint containing a space survives the split as extra fields.
+      const mnt = mountpointLabel(parts.slice(3).join(" "))
       let n = `  └--${name}`
       n += dashes(17 - n.length)
       const l = `${n}(${size})`
@@ -66,10 +157,10 @@ function formatLsblk(out: string): string {
 export const [cpuPerc, setCpuPerc] = createState(0)
 export const [cpuPercNorm, setCpuPercNorm] = createState(0)
 export const [cpuLoads, setCpuLoads] = createState("0.00 0.00 0.00")
-export const [cpuModel, setCpuModel] = createState("Loading...")
-export const [cpuFreq, setCpuFreq] = createState("N/A")
-export const [cpuMaxFreq, setCpuMaxFreq] = createState("N/A")
-export const [cpuTemp, setCpuTemp] = createState("N/A")
+export const [cpuModel, setCpuModel] = createState("")
+export const [cpuFreq, setCpuFreq] = createState("")
+export const [cpuMaxFreq, setCpuMaxFreq] = createState("")
+export const [cpuTemp, setCpuTemp] = createState("")
 export const [corePercs, setCorePercs] = createState<number[]>([])
 export const [coreBars, setCoreBars] = createState<{ idx: number; h: number; cls: string }[]>([])
 export const [coreRows, setCoreRows] = createState<{ idx: number; h: number; cls: string }[][]>([])
@@ -93,29 +184,29 @@ export const [swapUsed, setSwapUsed] = createState("0")
 export const [swapFree, setSwapFree] = createState("0")
 export const [swapMax, setSwapMax] = createState("0")
 
-export const [gpuModel, setGpuModel] = createState("Loading...")
-export const [gpuDriver, setGpuDriver] = createState("Loading...")
-export const [gpuType, setGpuType] = createState("N/A")
-export const [gpuMemUsed, setGpuMemUsed] = createState("0")
-export const [gpuMemTotal, setGpuMemTotal] = createState("0")
-export const [gpuFreqCur, setGpuFreqCur] = createState("N/A")
-export const [gpuFreqMax, setGpuFreqMax] = createState("N/A")
-export const [gpuTemp, setGpuTemp] = createState("N/A")
+export const [gpuModel, setGpuModel] = createState("")
+export const [gpuDriver, setGpuDriver] = createState("")
+export const [gpuType, setGpuType] = createState("")
+export const [gpuMemUsed, setGpuMemUsed] = createState("")
+export const [gpuMemTotal, setGpuMemTotal] = createState("")
+export const [gpuFreqCur, setGpuFreqCur] = createState("")
+export const [gpuFreqMax, setGpuFreqMax] = createState("")
+export const [gpuTemp, setGpuTemp] = createState("")
 
-export const [netIface, setNetIface] = createState(defaultInterface)
+export const [netIface, setNetIface] = createState(resolveNetIface())
 export const [netStatus, setNetStatus] = createState("OFFLINE")
-export const [netSSID, setNetSSID] = createState("N/A")
-export const [netBitrate, setNetBitrate] = createState("N/A")
+export const [netSSID, setNetSSID] = createState("")
+export const [netBitrate, setNetBitrate] = createState("")
 export const [netSignal, setNetSignal] = createState("0")
 export const [netDownSpeed, setNetDownSpeed] = createState(0)
 export const [netUpSpeed, setNetUpSpeed] = createState(0)
 export const [netDownTotal, setNetDownTotal] = createState("0")
 export const [netUpTotal, setNetUpTotal] = createState("0")
-export const [netLocalIp, setNetLocalIp] = createState("N/A")
-export const [netLatency, setNetLatency] = createState("N/A")
+export const [netLocalIp, setNetLocalIp] = createState("")
+export const [netLatency, setNetLatency] = createState("")
 export const [netLoss, setNetLoss] = createState("0")
-export const [netJitter, setNetJitter] = createState("N/A")
-export const [netISP, setNetISP] = createState("N/A")
+export const [netJitter, setNetJitter] = createState("")
+export const [netISP, setNetISP] = createState("")
 export const [netConnections, setNetConnections] = createState("0")
 export const [netInbound, setNetInbound] = createState("0")
 export const [netOutbound, setNetOutbound] = createState("0")
@@ -126,17 +217,17 @@ export const [diskTotal, setDiskTotal] = createState("0")
 export const [diskPerc, setDiskPerc] = createState(0)
 export const [diskReadSpeed, setDiskReadSpeed] = createState(0)
 export const [diskWriteSpeed, setDiskWriteSpeed] = createState(0)
-export const [storageDevices, setStorageDevices] = createState("Loading...")
+export const [storageDevices, setStorageDevices] = createState("")
 
 export const [batteryPerc, setBatteryPerc] = createState(-1)
-export const [batteryStatus, setBatteryStatus] = createState("N/A")
-export const [batteryTech, setBatteryTech] = createState("N/A")
-export const [batteryEnergy, setBatteryEnergy] = createState("N/A")
-export const [batteryEnergyFull, setBatteryEnergyFull] = createState("N/A")
-export const [batteryTime, setBatteryTime] = createState("N/A")
+export const [batteryStatus, setBatteryStatus] = createState("")
+export const [batteryTech, setBatteryTech] = createState("")
+export const [batteryEnergy, setBatteryEnergy] = createState("")
+export const [batteryEnergyFull, setBatteryEnergyFull] = createState("")
+export const [batteryTime, setBatteryTime] = createState("")
 
-export const [kernel, setKernel] = createState("Loading...")
-export const [uptime, setUptime] = createState("N/A")
+export const [kernel, setKernel] = createState("")
+export const [uptime, setUptime] = createState("")
 
 /** Flips true once the one-time hardware discovery finishes. */
 export const [hwReady, setHwReady] = createState(false)
@@ -253,7 +344,9 @@ function readDriverName(devicePath: string): string {
   } catch { return "" }
 }
 
-const GPU_THERMAL_HINTS = ["amdgpu", "i915", "nouveau", "nvidia", "x86_pkg_temp"]
+// Only real GPU drivers. `x86_pkg_temp` used to be here and made the GPU
+// header show the CPU package temperature, which on this host has no GPU zone.
+const GPU_THERMAL_HINTS = ["amdgpu", "i915", "nouveau", "nvidia"]
 
 function readGpuThermal(): number | null {
   for (const entry of listDir("/sys/class/thermal")) {
@@ -262,9 +355,28 @@ function readGpuThermal(): number | null {
     const type = readSys(`${base}/type`).toLowerCase()
     if (!GPU_THERMAL_HINTS.some(h => type.includes(h))) continue
     const t = parseFloat(readSys(`${base}/temp`))
-    if (Number.isFinite(t)) return t / 1000
+    if (Number.isFinite(t) && t > 0) return t / 1000
   }
   return null
+}
+
+/** GPU drivers expose temps through hwmon when thermal zones are absent. */
+function readGpuHwmon(): number | null {
+  for (const entry of listDir("/sys/class/hwmon")) {
+    const base = `/sys/class/hwmon/${entry}`
+    const name = readSys(`${base}/name`).toLowerCase()
+    if (!GPU_THERMAL_HINTS.some(h => name.includes(h))) continue
+    for (const file of listDir(base)) {
+      if (!/^temp\d+_input$/.test(file)) continue
+      const t = parseFloat(readSys(`${base}/${file}`))
+      if (Number.isFinite(t) && t > 0) return t / 1000
+    }
+  }
+  return null
+}
+
+function readAnyGpuTemp(): number | null {
+  return readGpuThermal() ?? readGpuHwmon()
 }
 
 let _gpuBusy = false
@@ -273,21 +385,26 @@ async function collectGpuAsync(): Promise<void> {
   if (!_card || _gpuBusy) return
   _gpuBusy = true
   try {
+    let smiTemp: number | null = null
     const cur = readSys(`${_card}/gt_cur_freq_mhz`) || readSys(`${_card}/gt_act_freq_mhz`) || ""
     if (cur) setGpuFreqCur(cur.trim())
     if (_vendor === "0x10de") {
       const smi = await execAsyncFast([
-        "nvidia-smi", "--query-gpu=memory.used,memory.total",
+        "nvidia-smi", "--query-gpu=memory.used,memory.total,temperature.gpu",
         "--format=csv,noheader,nounits",
       ])
-      const m = smi.match(/([\d.]+),\s*([\d.]+)/)
+      const m = smi.match(/([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?/)
       if (m) { setGpuMemUsed(m[1]); setGpuMemTotal(m[2]) }
+      const smiT = m?.[3] ? parseFloat(m[3]) : NaN
+      if (Number.isFinite(smiT) && smiT > 0) smiTemp = smiT
     } else if (_vendor === "0x1002") {
       const vramUsed = readSys(`${_card}/device/mem_info_vram_used`)
       if (vramUsed) setGpuMemUsed(String(Math.round(parseInt(vramUsed) / 1048576)))
     }
-    const t = readGpuThermal()
-    if (t !== null) setGpuTemp(String(Math.round(t)))
+    // No GPU thermal zone on this host (Intel iGPU): publish "" rather than
+    // borrowing the CPU package temperature from x86_pkg_temp.
+    const t = readAnyGpuTemp() ?? smiTemp
+    setIfChanged(gpuTemp, setGpuTemp, t === null ? "" : String(Math.round(t)))
   } catch (e) { console.error("collect gpu:", e) }
   finally { _gpuBusy = false }
 }
@@ -299,21 +416,50 @@ const _UP_BATTERY_KIND = Number((UPower as any)?.DeviceKind?.BATTERY ?? 2)
 const _hookedBatteries = new Set<object>()
 let _upBattery: any = null
 
+// UPower DeviceState: 0 unknown, 1 charging, 2 discharging, 3 empty,
+// 4 fully-charged, 5 pending-charge, 6 pending-discharge.
 function upStateLabel(state: number): string {
   switch (state) {
+    case 0: return "Idle"
     case 1: return "Charging"
     case 2: return "Discharging"
     case 3: return "Empty"
     case 4: return "Full"
-    case 5: return "Not charging"
-    case 6: return "Discharging"
-    default: return "Unknown"
+    case 5: return "Pending charge"
+    case 6: return "Pending discharge"
+    default: return ""
   }
 }
 
+/** Whole minutes, truncated — 3570s is 0h 59m, not 0h 60m. */
 function formatUpTime(secs: number): string {
-  const h = secs / 3600
-  return `${Math.floor(h)}h ${Math.round((h % 1) * 60)}m`
+  const mins = Math.floor(secs / 60)
+  return `${Math.floor(mins / 60)}h ${mins % 60}m`
+}
+
+/** Is the mains adapter supplying power right now? */
+function acOnline(): boolean {
+  for (const name of ["AC", "AC0", "ACAD", "ADP1"]) {
+    const v = readSys(`/sys/class/power_supply/${name}/online`)
+    if (v) return v === "1"
+  }
+  return false
+}
+
+/** The battery time field is always a sentence or empty — never "N/A". */
+function batteryTimeLabel(state: number, tte: number, ttf: number): string {
+  const ac = acOnline()
+  switch (state) {
+    case 3: return "Empty"
+    case 4: return ac ? "Full · on AC" : "Full"
+    case 5: return ttf > 0 ? `Pending charge · ${formatUpTime(ttf)}` : "Pending charge"
+    case 6: return tte > 0 ? `Pending discharge · ${formatUpTime(tte)}` : "Pending discharge"
+    case 1: return ttf > 0 ? formatUpTime(ttf) : "Charging"
+    case 2: return tte > 0 ? formatUpTime(tte) : "Discharging"
+    case 0: return tte > 0 ? formatUpTime(tte) : ttf > 0
+      ? formatUpTime(ttf) : (ac ? "Idle · on AC" : "Idle")
+    default: return tte > 0 ? formatUpTime(tte) : ttf > 0 ? formatUpTime(ttf) : ""
+  }
 }
 
 function isUpBattery(d: any): boolean {
@@ -404,10 +550,8 @@ function syncBattery(dev?: any) {
     const state = Number(b.state)
     const tte = Number(b.time_to_empty) || 0
     const ttf = Number(b.time_to_full) || 0
-    if (state === 2 && tte > 0) setIfChanged(batteryTime, setBatteryTime, formatUpTime(tte))
-    else if ((state === 1 || state === 5) && ttf > 0) setIfChanged(batteryTime, setBatteryTime, formatUpTime(ttf))
-    else if (tte > 0) setIfChanged(batteryTime, setBatteryTime, formatUpTime(tte))
-    else if (ttf > 0) setIfChanged(batteryTime, setBatteryTime, formatUpTime(ttf))
+    // Unconditional: a stale estimate must disappear when UPower reports 0.
+    setIfChanged(batteryTime, setBatteryTime, batteryTimeLabel(state, tte, ttf))
   } catch (e) { console.error("battery sync:", e) }
 }
 
@@ -417,9 +561,13 @@ if (upClient) {
   try { upClient.connect("device-removed", () => { _upBattery = null; syncBattery() }) } catch { /* older UPower without device-removed */ }
 }
 syncBattery()
+// Belt-and-braces: some UPower stacks are silent on AC/full-charge
+// transitions, so refresh the values on a slow poll too.
+interval(30000, () => syncBattery())
 
 function collectNet() {
   const iface = netIface()
+  if (!iface) { setNetStatus("OFFLINE"); return }
   setNetStatus(readSys(`/sys/class/net/${iface}/operstate`) === "up" ? "ONLINE" : "OFFLINE")
   const dev = readSys("/proc/net/dev")
   if (!dev) return
@@ -456,26 +604,51 @@ async function collectNetInfoAsync(): Promise<void> {
   _netInfoBusy = true
   try {
     const iface = netIface()
-    // `iw link` alone prints usage on some iw builds; `iw dev <if> link`
-    // always works and reports the negotiated tx bitrate in a stable format.
-    const [ssid, link, addr] = await Promise.all([
-      execAsyncFast(["iwgetid", "-r", iface]),
-      execAsyncFast(["iw", "dev", iface, "link"]),
+    if (!iface) {
+      setNetSSID("Disconnected"); setNetBitrate(""); setNetLocalIp(""); setNetSignal("0")
+      return
+    }
+
+    // A down link has no SSID/IP and must not keep stale values on screen.
+    if (readSys(`/sys/class/net/${iface}/operstate`) !== "up") {
+      setNetSSID("Disconnected"); setNetBitrate(""); setNetLocalIp(""); setNetSignal("0")
+      return
+    }
+
+    const wireless = isWirelessIface(iface)
+    // `iwgetid` is not installed everywhere (rc 127); `iw dev <if> link`
+    // already prints `SSID: <name>` and works on a bare iw build.
+    const [linkRes, addr] = await Promise.all([
+      wireless ? execAsyncRaw(["iw", "dev", iface, "link"]) : Promise.resolve(null),
       execAsyncFast(["ip", "-4", "addr", "show", iface]),
     ])
 
-    const name = ssid.trim()
-    if (name) setNetSSID(name)
+    if (wireless) {
+      const link = linkRes?.out || ""
+      const linkErr = linkRes?.err || ""
+      const notConnected = /not connected/i.test(link) || /not connected/i.test(linkErr)
+      const m = link.match(/^\s*SSID:\s*(.+)$/m)
+      let name = m ? decodeEscapes(m[1]).trim() : ""
+      if (notConnected) name = "Disconnected"
+      else if (!name && /Connected to/i.test(link)) name = "Hidden network"
+      setNetSSID(name || (linkRes?.ok === false ? `Wireless (${iface})` : "Disconnected"))
 
-    const rate = link.match(/tx bitrate:\s*([\d.]+)\s*(M|K|G)Bit\/s/i)
-    if (rate) {
-      const mul = rate[2].toUpperCase() === "G" ? 1000 : rate[2].toUpperCase() === "K" ? 0.001 : 1
-      const mbit = parseFloat(rate[1]) * mul
-      setNetBitrate(`${mbit.toFixed(mul === 1 ? 1 : 2)} Mb/s`)
+      const rate = link.match(/tx bitrate:\s*([\d.]+)\s*(M|K|G)Bit\/s/i)
+      if (rate) {
+        const mul = rate[2].toUpperCase() === "G" ? 1000 : rate[2].toUpperCase() === "K" ? 0.001 : 1
+        const mbit = parseFloat(rate[1]) * mul
+        setNetBitrate(`${mbit.toFixed(mul === 1 ? 1 : 2)} Mb/s`)
+      } else {
+        setNetBitrate("")
+      }
+    } else {
+      setNetSSID(`Wired (${iface})`)
+      const mbps = parseInt(readSys(`/sys/class/net/${iface}/speed`))
+      setNetBitrate(Number.isFinite(mbps) && mbps > 0 ? `${mbps} Mb/s` : "")
     }
 
     const ip = addr.match(/inet\s+([\d.]+)/)
-    setNetLocalIp(ip ? ip[1] : "N/A")
+    setNetLocalIp(ip ? ip[1] : "")
   } catch (e) { console.error("collect net info:", e) }
   finally { _netInfoBusy = false }
 }
@@ -503,7 +676,12 @@ const PING_INTERVAL = 15000
 
 export async function collectNetPingAsync(): Promise<void> {
   if (_pingBusy) return
-  try { if (!getNetworkAvailable()) return } catch { /* assume online */ }
+  try {
+    if (!getNetworkAvailable()) {
+      setNetLatency("Offline"); setNetLoss("100"); setNetJitter("")
+      return
+    }
+  } catch { /* assume online */ }
   const now = Date.now()
   if (now - _pingTime < PING_INTERVAL) return
   _pingTime = now
@@ -512,8 +690,15 @@ export async function collectNetPingAsync(): Promise<void> {
     // `-w` caps the whole run at 2s. `ping` exits non-zero on partial packet
     // loss but still prints valid rtt/loss figures, so the stdout is read
     // regardless of the exit status.
-    const { out } = await execAsyncRaw(["ping", "-c", "2", "-w", "2", "-q", "8.8.8.8"])
-    if (!out) { setNetLatency("N/A"); setNetLoss("100"); setNetJitter("0.00"); return }
+    const { out, err } = await execAsyncRaw(["ping", "-c", "2", "-w", "2", "-q", "8.8.8.8"])
+    // Jitter must stay numeric-or-empty: the widget only appends "ms" to a
+    // numeric value, so a word here would render as "Timed outms".
+    if (/not permitted|permission denied|operation not allowed/i.test(err)) {
+      setNetLatency("ICMP blocked"); setNetLoss("0"); setNetJitter(""); return
+    }
+    if (!out) {
+      setNetLatency("Timed out"); setNetLoss("100"); setNetJitter(""); return
+    }
     const lossM = out.match(/([\d.]+)% packet loss/)
     const rttM = out.match(/[\d.]+\/([\d.]+)\/[\d.]+\/([\d.]+)/)
     if (lossM) setNetLoss(lossM[1])
@@ -521,7 +706,9 @@ export async function collectNetPingAsync(): Promise<void> {
       setNetLatency(`${rttM[1]}ms ± ${rttM[2]}ms`)
       setNetJitter(rttM[2])
     } else {
-      setNetLatency("N/A"); setNetJitter("0.00")
+      const loss = lossM ? parseFloat(lossM[1]) : 100
+      setNetLatency(loss >= 100 ? "Timed out" : "ICMP blocked")
+      setNetJitter("")
     }
   } catch (e) { console.error("ping:", e) }
   finally { _pingBusy = false }
@@ -530,6 +717,28 @@ export async function collectNetPingAsync(): Promise<void> {
 /** Kept for src/Network.tsx, which fires this when connectivity returns. */
 export function collectNetPing(): void {
   void collectNetPingAsync()
+}
+
+function resetNetCounters(): void {
+  _prevRx = 0
+  _prevTx = 0
+  setNetDownSpeed(0)
+  setNetUpSpeed(0)
+  setNetDownTotal("0")
+  setNetUpTotal("0")
+}
+
+/** Re-resolve the interface (config override first) and drop stale readings. */
+function refreshNetIface(): void {
+  const next = resolveNetIface()
+  if (!next || next === netIface()) return
+  setNetIface(next)
+  resetNetCounters()
+  setNetSSID("")
+  setNetBitrate("")
+  setNetLocalIp("")
+  setNetSignal("0")
+  setNetStatus("OFFLINE")
 }
 
 function collectDiskSpeeds() {
@@ -574,7 +783,7 @@ function collectTemps() {
       const t = parseFloat(raw) / 1000
       const tl = _thermalTypes[i]
       if (tl.includes("x86_pkg") || tl.includes("cpu")) setCpuTemp(String(Math.round(t)))
-      else if (tl.includes("acpitz")) { if (cpuTemp() === "N/A") setCpuTemp(String(Math.round(t))) }
+      else if (tl.includes("acpitz")) { if (!cpuTemp()) setCpuTemp(String(Math.round(t))) }
     }
   }
 }
@@ -750,18 +959,22 @@ async function verySlowUpdate() {
 
 // ── One-time hardware discovery ──
 // Everything here runs off the critical path: the module finishes evaluating
-// with "Loading..." placeholders in place and the UI paints immediately.
+// with empty placeholders in place and the UI paints immediately, so an
+// undiscovered value renders as a blank instead of a stale "N/A"/"Loading".
 async function initHardwareAsync(): Promise<void> {
   const _bp = findBattery()
   if (_bp) {
     _batteryPath = _bp
-    setBatteryTech(readSys(`${_bp}/technology`) || "N/A")
+    setBatteryTech(readSys(`${_bp}/technology`) || "")
+    // UPower already published the authoritative full energy during module
+    // init; the sysfs charge×voltage estimate must not clobber it.
     const fullWh = readBatteryFullWh(_bp)
-    if (fullWh) setBatteryEnergyFull(fullWh)
+    const knownFull = parseFloat(batteryEnergyFull())
+    if (fullWh && !(Number.isFinite(knownFull) && knownFull > 0)) setBatteryEnergyFull(fullWh)
   }
 
   const release = readSys("/proc/sys/kernel/osrelease")
-  setKernel(release ? `Linux ${release}` : "N/A")
+  setKernel(release ? `Linux ${release}` : "")
 
   const model = readSys("/proc/cpuinfo").match(/^model name\s*:\s*(.+)$/m)
   if (model) setCpuModel(model[1].trim())
@@ -787,11 +1000,13 @@ async function initHardwareAsync(): Promise<void> {
 
     if (_vendor === "0x8086") {
       setGpuType("Integrated")
-      // Anchored on the bit width so the "non-prefetchable" BAR, which lspci
-      // prints first, is not mistaken for the shared-memory window.
-      const mem = info.match(/\(\d+-bit, prefetchable\)\s*\[size=([\d.]+[KMGT]?)\]/i)
-      setGpuMemUsed("N/A")
-      setGpuMemTotal(mem ? mem[1] : "N/A")
+      // Intel iGPUs have no dedicated VRAM; the 256 MiB prefetchable BAR is a
+      // stolen-memory window, not the GPU's memory. Report system RAM as the
+      // shared pool and leave `gpuMemUsed` empty so the widget renders
+      // "Shared · <RAM>" instead of a fake used/total pair.
+      const memTotal = readSys("/proc/meminfo").match(/^MemTotal:\s+(\d+)\s+kB/m)
+      setGpuMemUsed("")
+      setGpuMemTotal(memTotal ? formatBytes(parseInt(memTotal[1]) * 1024) : "")
     } else if (_vendor === "0x10de") {
       setGpuType("Discrete")
     } else if (_vendor === "0x1002") {
@@ -808,13 +1023,27 @@ async function initHardwareAsync(): Promise<void> {
   }
 
   const blocks = await execAsyncFast(["lsblk", "-ro", "NAME,SIZE,TYPE,MOUNTPOINTS"])
-  setStorageDevices(formatLsblk(blocks) || "N/A")
+  setStorageDevices(formatLsblk(blocks) || "No block devices")
 
   // Temperatures and GPU stats depend on the discovery above
   collectTemps()
   await collectGpuAsync()
   setHwReady(true)
 }
+
+// Initial interface selection (config override, else default-route owner) and
+// a fresh counter baseline. Also re-run whenever the system switches links,
+// e.g. Wi-Fi -> Ethernet.
+setNetIface(resolveNetIface())
+resetNetCounters()
+try {
+  networkMonitor.connect("network-changed", () => {
+    refreshNetIface()
+    collectNet()
+    void collectNetInfoAsync()
+    collectNetPing()
+  })
+} catch (e) { console.error("network monitor:", e) }
 
 interval(1000, fastUpdateA)
 timeout(500, () => interval(1000, fastUpdateB))
