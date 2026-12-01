@@ -9,11 +9,66 @@ import { readFile, writeFile, execAsyncRaw } from "./util"
 const API_KEY = env.WEATHER_API_KEY || ""
 const ICON_DIR = `${projectRoot}/assets/icons/`
 const LOCATION_CACHE = "/tmp/ags/weather/location.json"
+const REQUEST_TIMEOUT_MS = 10_000
+const LOCATION_REFRESH_COOLDOWN_MS = 60_000
+const STALE_AFTER_MS = 30 * 60_000
 
 const CARDINALS = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
                    "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"]
 const ARROWS = ["↑", "↗", "→", "↘", "↓", "↙", "←", "↖"]
 
+// ── Units ───────────────────────────────────────────────────────────────
+// WEATHER_UNITS selects the OWM unit system. Anything unrecognised falls back
+// to metric rather than silently producing Kelvin.
+type Units = "metric" | "imperial" | "standard"
+
+type UnitSpec = {
+  temp: string
+  wind: string
+  windFactor: number       // API wind unit → displayed wind unit
+  visibility: string
+  visibilityFactor: number // metres → displayed visibility unit
+}
+
+const UNIT_SPECS: Record<Units, UnitSpec> = {
+  metric: { temp: "°C", wind: "km/h", windFactor: 3.6, visibility: "km", visibilityFactor: 0.001 },
+  imperial: { temp: "°F", wind: "mph", windFactor: 1, visibility: "mi", visibilityFactor: 1 / 1609.344 },
+  // OWM standard is Kelvin + m/s; the widget renders that wind in km/h so the
+  // only displayed wind units are the documented km/h and mph. Precipitation
+  // is always mm in every system.
+  standard: { temp: "K", wind: "km/h", windFactor: 3.6, visibility: "km", visibilityFactor: 0.001 },
+}
+
+function parseUnits(value: string | undefined): Units {
+  const v = String(value ?? "").trim().toLowerCase()
+  return v === "imperial" || v === "standard" ? v : "metric"
+}
+
+const UNITS = parseUnits(env.WEATHER_UNITS)
+const U = UNIT_SPECS[UNITS]
+
+function num(value: unknown): number | null {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null
+  if (typeof value === "string" && value.trim() !== "") {
+    const n = Number(value)
+    return Number.isFinite(n) ? n : null
+  }
+  return null
+}
+
+function pad2(n: number): string {
+  return n < 10 ? `0${n}` : String(n)
+}
+
+const EMPTY_LABELS = new Set(["n/a", "na", "unknown", "none", "null", "undefined"])
+
+function titleCase(value: string): string {
+  const text = value.replace(/\b\w/g, (c) => c.toUpperCase()).trim()
+  // Never let an API placeholder become rendered text.
+  return EMPTY_LABELS.has(text.toLowerCase()) ? "" : text
+}
+
+// ── Location cache ──────────────────────────────────────────────────────
 function loadCachedLocation(): { city: string; country: string; lat: string; lon: string } | null {
   try {
     const raw = readFile(LOCATION_CACHE)
@@ -21,8 +76,8 @@ function loadCachedLocation(): { city: string; country: string; lat: string; lon
     const data = JSON.parse(raw)
     if (data && data.lat && data.lon) {
       return {
-        city: data.city || "Cached",
-        country: data.country || "",
+        city: providerCity(data.city),
+        country: resolveCountry(data.country),
         lat: String(data.lat),
         lon: String(data.lon),
       }
@@ -48,6 +103,10 @@ function pinnedCity(): string {
   return PIN_SENTINELS.has(v.toLowerCase()) ? "" : v
 }
 
+function hasPinnedCoords(): boolean {
+  return !!(String(env.WEATHER_LAT ?? "").trim() && String(env.WEATHER_LON ?? "").trim())
+}
+
 // Every geo-IP provider and OWM itself report the country as an ISO 3166-1
 // alpha-2 code ("KE"), which reads badly in the header. Expand it to a full
 // name via Intl so the widget shows "Nairobi, Kenya". Values that are already
@@ -70,39 +129,122 @@ function resolveCountry(value: unknown): string {
   }
 }
 
+// Geocoder results carry both a municipality and a state/region. Join them
+// only when the region adds information, so Narok does not become
+// "Narok, Narok County" while a ward still reads "Olulunga, Narok County".
+function joinPlace(name: unknown, region: unknown): string {
+  const n = String(name ?? "").trim()
+  const r = String(region ?? "").trim()
+  if (!n) return r
+  if (!r) return n
+  const nl = n.toLowerCase()
+  const rl = r.toLowerCase()
+  if (rl === nl || rl.startsWith(`${nl} `)) return n
+  return `${n}, ${r}`
+}
+
+function placeText(place: { city: string; country: string }): string {
+  if (place.city && place.country) return `${place.city}, ${place.country}`
+  return place.city || place.country || "—"
+}
+
+// A cache entry may only stand in for a pinned city when it was produced by
+// resolving that same pin. Otherwise it is geo-IP residue for another town.
+function cacheMatchesPin(cachedCity: string, pinned: string): boolean {
+  const c = cachedCity.trim().toLowerCase()
+  const p = pinned.trim().toLowerCase()
+  return !!p && (c === p || c.startsWith(`${p},`))
+}
+
+// Precedence, matching .env.template: explicit WEATHER_LAT/LON (which "skips
+// both geo-IP and geocoding") wins, then a pinned WEATHER_NAME/WEATHER_CITY
+// (geocoded and never overridden by geo-IP), then auto-detection.
 function seedLocation(): { city: string; country: string } {
-  if (env.WEATHER_LAT && env.WEATHER_LON) {
-    return { city: pinnedCity() || "Custom", country: "" }
+  const pinned = pinnedCity()
+  const cached = loadCachedLocation()
+  if (hasPinnedCoords()) {
+    return { city: pinned || "Custom", country: "" }
   }
-  // Seed the pinned city so a geocoded .env name never flashes "Loading..."
-  // while Tier 0 resolves it to coordinates.
-  if (pinnedCity()) return { city: pinnedCity(), country: "" }
-  return loadCachedLocation() ?? { city: "Loading...", country: "" }
+  if (pinned) {
+    if (cached && cacheMatchesPin(cached.city, pinned)) {
+      return { city: cached.city || pinned, country: cached.country }
+    }
+    // Seed the name so the header never flashes a placeholder while the
+    // geocoder runs.
+    return { city: pinned, country: "" }
+  }
+  return cached ? { city: cached.city, country: cached.country } : { city: "Locating…", country: "" }
 }
 
 function seedLatLon(): { lat: string; lon: string } {
-  if (env.WEATHER_LAT && env.WEATHER_LON) {
-    return { lat: String(env.WEATHER_LAT), lon: String(env.WEATHER_LON) }
+  if (hasPinnedCoords()) {
+    return { lat: String(env.WEATHER_LAT).trim(), lon: String(env.WEATHER_LON).trim() }
   }
+  const pinned = pinnedCity()
   const cached = loadCachedLocation()
-  if (cached) return { lat: cached.lat, lon: cached.lon }
+  if (cached && (!pinned || cacheMatchesPin(cached.city, pinned))) {
+    return { lat: cached.lat, lon: cached.lon }
+  }
   return { lat: "", lon: "" }
 }
 
 const [location, setLocation] = createState(seedLocation())
 const [latLon, setLatLon] = createState(seedLatLon())
 export const [weatherReady, setWeatherReady] = createState(false)
-const [weather, setWeather] = createState({
-  temp: "N/A", tempMin: "N/A", tempMax: "N/A",
-  humidity: "N/A", pressure: "N/A", description: "Unknown",
-  windSpeed: "N/A", windDir: "", windDirIcon: "",
-  visibility: "N/A", precipitation: "0", pop: "0",
-  icon: "clearsky_day", updateTime: "N/A",
+
+// Null means "no value yet", never a fabricated number. The UI hides rows whose
+// values are null instead of printing a placeholder.
+type WeatherState = {
+  temp: number | null
+  feelsLike: number | null
+  tempMin: number | null
+  tempMax: number | null
+  todayMin: number | null
+  todayMax: number | null
+  humidity: number | null
+  pressure: number | null
+  description: string
+  windSpeed: number | null
+  windDeg: number | null
+  visibility: number | null // metres, as OWM always reports it
+  precipitation: number | null // mm, as OWM always reports it
+  pop: number | null
+  icon: string | null
+  observedAt: number | null // unix seconds from the API's dt
+  timezone: number | null // city.timezone, seconds east of UTC
+  status: "loading" | "ok" | "error"
+}
+
+const [weather, setWeather] = createState<WeatherState>({
+  temp: null, feelsLike: null, tempMin: null, tempMax: null,
+  todayMin: null, todayMax: null,
+  humidity: null, pressure: null, description: "",
+  windSpeed: null, windDeg: null,
+  visibility: null, precipitation: null, pop: null,
+  icon: null, observedAt: null, timezone: null,
+  status: "loading",
 })
-const [forecast, setForecast] = createState<Array<{
-  day: string; desc: string; temp: string; humidity: string;
-  wind: string; precip: string; pop: string;
-}>>([])
+
+type ForecastDay = {
+  key: string
+  day: string
+  partial: boolean
+  desc: string
+  tempMin: number | null
+  tempMax: number | null
+  humidity: number | null
+  wind: number | null
+  precip: number
+  pop: number | null
+}
+
+const [forecast, setForecast] = createState<ForecastDay[]>([])
+const [forecastStatus, setForecastStatus] = createState<"loading" | "ok" | "error">("loading")
+
+// A clock tick re-evaluates the moon phase, the observation freshness and the
+// stale marker. Without it the widget would freeze all three until a reload.
+const [clock, setClock] = createState(Date.now())
+interval(60_000, () => setClock(Date.now()))
 
 function mapWeatherIcon(code: number, isDay: boolean): string {
   const suffix = isDay ? "day" : "night"
@@ -140,19 +282,52 @@ const moon = createComputed(() => {
   ]
   const knownNewMoon = 947182440
   const lunarCycle = 29.53058867 * 86400
-  const idx = Math.round(((Date.now() / 1000 - knownNewMoon) / lunarCycle % 1) * 8) % 8
-  return phases[idx]
+  const idx = Math.round(((clock() / 1000 - knownNewMoon) / lunarCycle % 1) * 8)
+  return phases[((idx % 8) + 8) % 8]
 })
 
+// OWM's geocoder and reverse geocoder answer with arrays; every other endpoint
+// here answers with objects. Rejecting anything not starting with "{" silently
+// broke both geocoders.
 async function safeJson(res: any): Promise<any> {
   if (!res || res.ok === false) return null
   try {
     const text = await res.text()
-    if (!text || !text.trim().startsWith("{")) return null
-    return JSON.parse(text)
+    const trimmed = text.trim()
+    if (!trimmed || (trimmed[0] !== "{" && trimmed[0] !== "[")) return null
+    return JSON.parse(trimmed)
   } catch {
     return null
   }
+}
+
+// gnim's fetch has no timeout option, so race every request against a timer.
+// The loser is ignored; the caller always settles.
+function fetchJson(url: string, init?: any): Promise<any> {
+  return new Promise((resolve) => {
+    let settled = false
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      console.error("weather: request timed out:", url.split("?")[0])
+      resolve(null)
+    }, REQUEST_TIMEOUT_MS)
+    fetch(url, init)
+      .then((res) => safeJson(res))
+      .then((value) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve(value)
+      })
+      .catch((e) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        console.error("weather: request failed:", e)
+        resolve(null)
+      })
+  })
 }
 
 function persistLocation(city: string, country: string, lat: string, lon: string) {
@@ -239,14 +414,11 @@ async function tryWifiPositioning(): Promise<{ lat: string; lon: string } | null
     console.log("weather: no Wi-Fi BSSIDs available for positioning")
     return null
   }
-  const data = await safeJson(await fetch("https://beacondb.net/v1/geolocate", {
+  const data = await fetchJson("https://beacondb.net/v1/geolocate", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ wifiAccessPoints: aps }),
-  }).catch((e) => {
-    console.error("weather: BeaconDB request failed:", e)
-    return null
-  }))
+  })
   if (!data?.location?.lat || !data?.location?.lng) return null
 
   const bssids = aps.map((a) => a.macAddress).join(" ")
@@ -275,61 +447,94 @@ async function tryWifiPositioning(): Promise<{ lat: string; lon: string } | null
 async function reverseGeocode(
   lat: string, lon: string,
 ): Promise<{ city: string; country: string } | null> {
-  const data = await safeJson(await fetch(
+  const data = await fetchJson(
     `https://api-bdc.io/data/reverse-geocode-client?latitude=${encodeURIComponent(lat)}` +
     `&longitude=${encodeURIComponent(lon)}&localityLanguage=en`,
-  ).catch(() => null))
+  )
   if (data?.countryName) {
     const city = data.city || data.locality || data.principalSubdivision
     if (city) return { city, country: data.countryName }
   }
 
   // OWM's own reverse geocoder as a fallback; it also hands back a refined
-  // municipality name for free.
-  const owm = await safeJson(await fetch(
+  // municipality name for free. It answers with an array, which safeJson now
+  // accepts.
+  const owm = await fetchJson(
     `https://api.openweathermap.org/geo/1.0/reverse?lat=${lat}&lon=${lon}&limit=1&appid=${API_KEY}`,
-  ).catch(() => null))
-  if (Array.isArray(owm) && owm[0]?.name) {
-    return { city: owm[0].name, country: resolveCountry(owm[0].country) }
+  )
+  const hit = Array.isArray(owm) ? owm[0] : null
+  if (hit?.name) {
+    return {
+      city: joinPlace(hit.name, hit.state),
+      country: resolveCountry(hit.country),
+    }
   }
   return null
 }
 
-// Active location detection. Returns true when usable coordinates are set
-// (including from the disk cache), false only when every tier failed.
-//
-// Order matters: an explicit .env city beats geo-IP, because Kenyan
-// cellular/fiber CGNAT routes through regional hubs and a subscriber in Narok
-// is routinely reported as a Safaricom hub in Nairobi. The geo-IP tiers are
-// ordered by how well they resolve African ISPs first, then by how likely they
-// are to answer an unauthenticated call at all.
-async function fetchLocation(): Promise<boolean> {
-  // Tier 0: .env city name resolved through OWM's geocoder, which turns a name
-  // into real coordinates. Handles WEATHER_NAME and WEATHER_CITY alike.
-  const pinned = pinnedCity()
-  if (pinned) {
-    try {
-      console.log("weather: resolving .env city via OWM geocoder", pinned)
-      const data = await safeJson(await fetch(
-        `https://api.openweathermap.org/geo/1.0/direct?q=${encodeURIComponent(pinned)}&limit=1&appid=${API_KEY}`,
-      ).catch(() => null))
-      if (data?.[0]?.lat && data?.[0]?.lon) {
-        const country = resolveCountry(data[0].country)
-        console.log("weather: got location (OWM geocoder)", pinned, country)
-        persistLocation(pinned, country, String(data[0].lat), String(data[0].lon))
-        return true
-      }
-      console.log("weather: OWM geocoder found nothing for", pinned, "trying geo-IP")
-    } catch (e) { console.error("weather OWM geocoder error:", e) }
+function providerCity(...values: unknown[]): string {
+  for (const value of values) {
+    const city = String(value ?? "").trim()
+    if (city && !EMPTY_LABELS.has(city.toLowerCase())) return city
   }
+  return ""
+}
 
-  // Tier 1: manual lat/lon from .env — no geocoding, no network needed.
-  if (env.WEATHER_LAT && env.WEATHER_LON) {
-    const lat = String(env.WEATHER_LAT)
-    const lon = String(env.WEATHER_LON)
+// Active location detection. Returns true when usable coordinates are set
+// (including from the disk cache), false only when every applicable tier failed.
+//
+// Order matters. Precedence is documented in .env.template: explicit
+// WEATHER_LAT/LON skips geocoding and geo-IP entirely, then a pinned city is
+// resolved through OWM's geocoder and is never replaced by geo-IP, then the
+// automatic tiers run. Geo-IP goes last because Kenyan cellular/fiber CGNAT
+// routes through regional hubs: a subscriber in Narok is routinely reported as
+// a Safaricom hub in Nairobi.
+async function fetchLocation(): Promise<boolean> {
+  const pinned = pinnedCity()
+
+  // Tier 0: explicit coordinates from .env. Highest precedence and the only
+  // tier that documents skipping geocoding.
+  if (hasPinnedCoords()) {
+    const lat = String(env.WEATHER_LAT).trim()
+    const lon = String(env.WEATHER_LON).trim()
     console.log("weather: using manual override location", lat, lon)
     persistLocation(pinned || "Custom", "", lat, lon)
     return true
+  }
+
+  // Tier 1: .env city name resolved through OWM's geocoder, which answers
+  // with `[{ name, state, country, lat, lon }]`. Handles WEATHER_NAME and
+  // WEATHER_CITY alike. A pinned city is authoritative: if it cannot be
+  // resolved we stop rather than silently showing weather from the ISP's hub.
+  if (pinned) {
+    console.log("weather: resolving .env city via OWM geocoder", pinned)
+    // `ags/fetch` parses URLs as unescaped, so send spaces as "+" instead of
+    // the "%20" that GLib would turn back into a literal space in the query.
+    const q = encodeURIComponent(pinned).replace(/%20/g, "+")
+    const data = await fetchJson(
+      `https://api.openweathermap.org/geo/1.0/direct?q=${q}&limit=1&appid=${API_KEY}`,
+    )
+    // OWM geocoding answers with an array of matches; data[0] is its best hit.
+    const hit = Array.isArray(data) ? data[0] : null
+    const lat = num(hit?.lat)
+    const lon = num(hit?.lon)
+    if (lat !== null && lon !== null) {
+      const country = resolveCountry(hit.country)
+      const city = joinPlace(hit.name ?? pinned, hit.state) || pinned
+      console.log("weather: got location (OWM geocoder)", city, country)
+      persistLocation(city, country, String(lat), String(lon))
+      return true
+    }
+
+    const cached = loadCachedLocation()
+    if (cached && cacheMatchesPin(cached.city, pinned)) {
+      console.log("weather: geocoder failed, reusing cached coordinates for", pinned)
+      persistLocation(cached.city || pinned, cached.country, cached.lat, cached.lon)
+      return true
+    }
+    console.error("weather: pinned city could not be resolved; not falling back to geo-IP")
+    setLocation({ city: pinned, country: "" })
+    return false
   }
 
   // Tier 2: GeoClue's where-am-i — the desktop location daemon, when present.
@@ -363,214 +568,370 @@ async function fetchLocation(): Promise<boolean> {
   // Tier 4: ipwho.is — terminates on the city a Kenyan ISP actually serves
   // more reliably than the commercial databases, and does not 429 anonymous
   // callers. country_code is the ISO code; country is the full name.
-  try {
-    console.log("weather: fetching location from ipwho.is")
-    const data = await safeJson(await fetch("https://ipwho.is/").catch(() => null))
-    if (data?.success !== false && data?.latitude && data?.longitude) {
-      const country = resolveCountry(data.country_code || data.country)
-      console.log("weather: got location (ipwho.is)", data.city, country)
-      persistLocation(
-        data.city || "Unknown", country,
-        String(data.latitude), String(data.longitude),
-      )
-      return true
-    }
-    console.log("weather: ipwho.is failed, trying fallback")
-  } catch (e) { console.error("weather ipwho.is error:", e) }
+  console.log("weather: fetching location from ipwho.is")
+  const ipwho = await fetchJson("https://ipwho.is/")
+  if (ipwho?.success !== false && ipwho?.latitude && ipwho?.longitude) {
+    const country = resolveCountry(ipwho.country_code || ipwho.country)
+    const city = providerCity(ipwho.city, ipwho.region)
+    console.log("weather: got location (ipwho.is)", city, country)
+    persistLocation(city, country, String(ipwho.latitude), String(ipwho.longitude))
+    return true
+  }
+  console.log("weather: ipwho.is failed, trying fallback")
 
   // Tier 5: ip-api.com — plain HTTP, generous quota, good Kenyan city coverage.
-  try {
-    console.log("weather: fetching location from ip-api.com")
-    const data = await safeJson(await fetch("http://ip-api.com/json/").catch(() => null))
-    if (data?.status === "success" && data?.latitude && data?.longitude) {
-      const country = resolveCountry(data.countryCode || data.country)
-      console.log("weather: got location (ip-api.com)", data.city, country)
-      persistLocation(
-        data.city || "Unknown", country,
-        String(data.latitude), String(data.longitude),
-      )
-      return true
-    }
-    console.log("weather: ip-api.com failed, trying fallback")
-  } catch (e) { console.error("weather ip-api.com error:", e) }
+  console.log("weather: fetching location from ip-api.com")
+  const ipapi = await fetchJson("http://ip-api.com/json/")
+  if (ipapi?.status === "success" && ipapi?.latitude && ipapi?.longitude) {
+    const country = resolveCountry(ipapi.countryCode || ipapi.country)
+    const city = providerCity(ipapi.city, ipapi.regionName)
+    console.log("weather: got location (ip-api.com)", city, country)
+    persistLocation(city, country, String(ipapi.latitude), String(ipapi.longitude))
+    return true
+  }
+  console.log("weather: ip-api.com failed, trying fallback")
 
   // Tier 6: ipapi.co — generous free tier.
-  try {
-    console.log("weather: fetching location from ipapi.co")
-    const data = await safeJson(await fetch("https://ipapi.co/json/").catch(() => null))
-    if (data?.latitude && data?.longitude) {
-      const country = resolveCountry(data.country_code || data.country_name)
-      console.log("weather: got location (ipapi.co)", data.city, country)
-      persistLocation(
-        data.city || "Unknown", country,
-        String(data.latitude), String(data.longitude),
-      )
-      return true
-    }
-    console.log("weather: ipapi.co failed, trying fallback")
-  } catch (e) { console.error("weather ipapi.co error:", e) }
+  console.log("weather: fetching location from ipapi.co")
+  const ipapico = await fetchJson("https://ipapi.co/json/")
+  if (ipapico?.latitude && ipapico?.longitude) {
+    const country = resolveCountry(ipapico.country_code || ipapico.country_name)
+    const city = providerCity(ipapico.city, ipapico.region)
+    console.log("weather: got location (ipapi.co)", city, country)
+    persistLocation(city, country, String(ipapico.latitude), String(ipapico.longitude))
+    return true
+  }
+  console.log("weather: ipapi.co failed, trying fallback")
 
   // Tier 7: freeipapi (note: canonical host is free.freeipapi.com)
-  try {
-    console.log("weather: fetching location from freeipapi")
-    const data = await safeJson(await fetch("https://free.freeipapi.com/api/v1/json").catch(() => null))
-    if (data?.latitude && data?.longitude) {
-      const country = resolveCountry(data.country_code || data.countryName)
-      console.log("weather: got location (freeipapi)", data.cityName, country)
-      persistLocation(
-        data.cityName || "Unknown", country,
-        String(data.latitude), String(data.longitude),
-      )
-      return true
-    }
-    console.log("weather: freeipapi failed, trying fallback")
-  } catch (e) { console.error("weather freeipapi error:", e) }
+  console.log("weather: fetching location from freeipapi")
+  const freeip = await fetchJson("https://free.freeipapi.com/api/v1/json")
+  if (freeip?.latitude && freeip?.longitude) {
+    const country = resolveCountry(freeip.country_code || freeip.countryName)
+    const city = providerCity(freeip.cityName, freeip.regionName)
+    console.log("weather: got location (freeipapi)", city, country)
+    persistLocation(city, country, String(freeip.latitude), String(freeip.longitude))
+    return true
+  }
+  console.log("weather: freeipapi failed, trying fallback")
 
   // Tier 8: ipinfo.io — most likely to be rate-limited, so it goes last.
-  try {
-    console.log("weather: fetching location from ipinfo")
-    const data = await safeJson(await fetch("https://ipinfo.io/json").catch(() => null))
-    if (data?.city && data?.loc) {
-      const [lat, lon] = String(data.loc).split(",")
-      if (lat && lon) {
-        const country = resolveCountry(data.country_code || data.country)
-        console.log("weather: got location (ipinfo)", data.city, country, data.loc)
-        persistLocation(data.city || "Unknown", country, lat.trim(), lon.trim())
-        return true
-      }
+  console.log("weather: fetching location from ipinfo")
+  const ipinfo = await fetchJson("https://ipinfo.io/json")
+  if (ipinfo?.city && ipinfo?.loc) {
+    const [lat, lon] = String(ipinfo.loc).split(",")
+    if (lat && lon) {
+      const country = resolveCountry(ipinfo.country_code || ipinfo.country)
+      console.log("weather: got location (ipinfo)", ipinfo.city, country, ipinfo.loc)
+      persistLocation(providerCity(ipinfo.city), country, lat.trim(), lon.trim())
+      return true
     }
-    console.log("weather: ipinfo failed, trying fallback")
-  } catch (e) { console.error("weather ipinfo error:", e) }
+  }
+  console.log("weather: ipinfo failed, trying fallback")
 
   // Tier 9: last known disk cache — the only non-network fallback. An older
   // cache may hold a bare country code, so normalise it on the way out.
   const cached = loadCachedLocation()
   if (cached) {
     console.log("weather: using cached location", cached.city, cached.lat, cached.lon)
-    setLocation({ city: cached.city, country: resolveCountry(cached.country) })
+    setLocation({ city: cached.city, country: cached.country })
     setLatLon({ lat: cached.lat, lon: cached.lon })
     return true
   }
   console.error("weather: all location tiers failed")
-  setLocation({ city: "Location Error", country: "" })
+  setLocation({ city: "Location unavailable", country: "" })
   return false
 }
 
 async function fetchWeather() {
-  if (!API_KEY) { console.log("weather: no API key"); return }
-  if (!latLon().lat) { console.log("weather: no latLon, skipping fetch"); return }
-  console.log("weather: fetching weather for", latLon().lat, latLon().lon)
-  try {
-    const data = await safeJson(await fetch(`https://api.openweathermap.org/data/2.5/weather?lat=${latLon().lat}&lon=${latLon().lon}&appid=${API_KEY}&units=metric`).catch(() => null))
-    if (!data) { console.error("weather: empty/invalid API response"); return }
-    if (data.cod === 200) {
-      // OpenWeatherMap returns the exact meteorological municipality in
-      // data.name and the ISO code in data.sys.country, which is more precise
-      // than any IP-geolocation guess. Adopt it unless the user pinned a city
-      // by hand. Done before the no-change early return below so the location
-      // still resyncs on polls where temperature and description are identical.
-      if (data.name && !pinnedCity()) {
-        const country = resolveCountry(data.sys?.country) || location().country
-        if (data.name !== location().city || country !== location().country) {
-          console.log("weather: location synced from OWM", data.name, country)
-          setLocation({ city: data.name, country })
-        }
-      }
-
-      const w = data.weather[0]
-      const isDay = w.icon.endsWith("d")
-      const windDeg = data.wind.deg || 0
-      console.log("weather: got data", data.main.temp, w.description)
-      if (`${Math.round(data.main.temp)}|${w.description.replace(/\b\w/g, (c: string) => c.toUpperCase())}`
-          === `${weather().temp}|${weather().description}`) {
-        if (weather().temp !== "N/A") setWeatherReady(true)
-        return
-      }
-      setWeather({
-        ...weather(),
-        temp: Math.round(data.main.temp).toString(),
-        tempMin: Math.round(data.main.temp_min).toString(),
-        tempMax: Math.round(data.main.temp_max).toString(),
-        humidity: data.main.humidity.toString(),
-        pressure: data.main.pressure.toString(),
-        description: w.description.replace(/\b\w/g, (c: string) => c.toUpperCase()),
-        windSpeed: (data.wind.speed * 3.6).toFixed(1),
-        windDir: CARDINALS[Math.round(windDeg / 22.5) % 16],
-        windDirIcon: ARROWS[Math.round(windDeg / 45) % 8],
-        visibility: (data.visibility / 1000).toFixed(1),
-        precipitation: ((data.rain && (data.rain["1h"] || data.rain["3h"])) || 0).toString(),
-        icon: mapWeatherIcon(w.id, isDay),
-        updateTime: new Date().toLocaleTimeString("en", { hour: "2-digit", minute: "2-digit" }),
-      })
-      setWeatherReady(true)
-    } else {
-      console.error("weather: API returned error", data.cod, data.message)
+  if (!API_KEY) {
+    setWeather({ ...weather(), status: "error", description: "Weather unavailable — no API key" })
+    return
+  }
+  const { lat, lon } = latLon()
+  if (!lat) { console.log("weather: no latLon, skipping fetch"); return }
+  console.log("weather: fetching weather for", lat, lon)
+  const data = await fetchJson(
+    `https://api.openweathermap.org/data/2.5/weather?lat=${encodeURIComponent(lat)}` +
+    `&lon=${encodeURIComponent(lon)}&appid=${API_KEY}&units=${UNITS}`,
+  )
+  if (!data || Array.isArray(data) || Number(data.cod) !== 200) {
+    console.error("weather: empty/invalid current response", data?.cod, data?.message)
+    // Keep the last good observation visible; the footer marks it stale.
+    if (weather().temp === null) {
+      setWeather({ ...weather(), status: "error", description: "Weather unavailable — retrying" })
     }
-  } catch (e) { console.error("weather fetch error:", e) }
+    return
+  }
+
+  // OpenWeatherMap returns the exact meteorological municipality in
+  // data.name and the ISO code in data.sys.country, which is more precise
+  // than any IP-geolocation guess. Adopt it unless the user pinned a city by
+  // hand.
+  if (data.name && !pinnedCity()) {
+    const country = resolveCountry(data.sys?.country) || location().country
+    if (data.name !== location().city || country !== location().country) {
+      console.log("weather: location synced from OWM", data.name, country)
+      setLocation({ city: data.name, country })
+    }
+  }
+
+  const main = data.main ?? {}
+  const w = Array.isArray(data.weather) ? data.weather[0] : null
+  const speed = num(data.wind?.speed)
+  const rain = num(data.rain?.["1h"]) ?? num(data.rain?.["3h"]) ?? 0
+  const iconCode = num(w?.id)
+  console.log("weather: got data", main.temp, w?.description)
+
+  // Refresh every field on every poll. An earlier early-return keyed on rounded
+  // temperature + description left humidity, wind, pressure, visibility,
+  // precipitation, min/max and the observation timestamp frozen for hours.
+  setWeather({
+    ...weather(),
+    status: "ok",
+    temp: num(main.temp),
+    feelsLike: num(main.feels_like),
+    tempMin: num(main.temp_min),
+    tempMax: num(main.temp_max),
+    humidity: num(main.humidity),
+    pressure: num(main.pressure),
+    description: titleCase(String(w?.description ?? w?.main ?? "")),
+    windSpeed: speed === null ? null : speed * U.windFactor,
+    windDeg: num(data.wind?.deg),
+    visibility: num(data.visibility),
+    precipitation: rain,
+    icon: iconCode === null ? weather().icon
+      : mapWeatherIcon(iconCode, String(w?.icon ?? "01d").endsWith("d")),
+    observedAt: num(data.dt),
+    timezone: num(data.timezone),
+  })
+  setWeatherReady(true)
+}
+
+// Forecast grouping keys must be local dates, not UTC dates: a 21:00 UTC
+// observation in Nairobi belongs to the next local day. OWM supplies the
+// city's fixed offset in city.timezone (seconds east of UTC).
+function localDayKey(ts: number, tz: number): string {
+  const d = new Date((ts + tz) * 1000)
+  return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`
+}
+
+function dayLabel(key: string): string {
+  const [y, m, d] = key.split("-").map(Number)
+  return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString("en", {
+    weekday: "short",
+    timeZone: "UTC",
+  })
+}
+
+function buildForecastDay(key: string, items: any[], tz: number, partial: boolean): ForecastDay {
+  let min = Infinity
+  let max = -Infinity
+  let humSum = 0
+  let humN = 0
+  let windSum = 0
+  let windN = 0
+  let precip = 0
+  let pop = 0
+  let popSeen = false
+  let best: any = null
+  let bestDistance = Infinity
+
+  for (const item of items) {
+    const main = item?.main ?? {}
+    const temp = num(main.temp)
+    const lo = num(main.temp_min) ?? temp
+    const hi = num(main.temp_max) ?? temp
+    if (lo !== null) min = Math.min(min, lo)
+    if (hi !== null) max = Math.max(max, hi)
+
+    const humidity = num(main.humidity)
+    if (humidity !== null) { humSum += humidity; humN++ }
+
+    const wind = num(item?.wind?.speed)
+    if (wind !== null) { windSum += wind; windN++ }
+
+    precip += num(item?.rain?.["3h"]) ?? num(item?.rain?.["1h"]) ?? 0
+    const probability = num(item?.pop)
+    if (probability !== null) { popSeen = true; pop = Math.max(pop, probability) }
+
+    // Pick the description nearest local noon so it describes the day rather
+    // than an arbitrary pre-dawn slot. `dt_txt` is UTC and cannot be used.
+    const dt = num(item?.dt)
+    if (dt !== null) {
+      const hour = ((((dt + tz) / 3600) % 24) + 24) % 24
+      const distance = Math.abs(hour - 12)
+      if (distance < bestDistance) { bestDistance = distance; best = item }
+    }
+  }
+
+  const representative = best ?? items[0]
+  const wx = representative?.weather?.[0]
+  return {
+    key,
+    day: dayLabel(key),
+    partial,
+    desc: titleCase(String(wx?.description ?? wx?.main ?? "")) || "—",
+    tempMin: min === Infinity ? null : min,
+    tempMax: max === -Infinity ? null : max,
+    humidity: humN ? Math.round(humSum / humN) : null,
+    wind: windN ? (windSum / windN) * U.windFactor : null,
+    precip: Math.round(precip * 10) / 10,
+    pop: popSeen ? Math.round(pop * 100) : null,
+  }
+}
+
+function forecastRange(items: any[]): { min: number | null; max: number | null } {
+  let min = Infinity
+  let max = -Infinity
+  for (const item of items) {
+    const temp = num(item?.main?.temp)
+    const lo = num(item?.main?.temp_min) ?? temp
+    const hi = num(item?.main?.temp_max) ?? temp
+    if (lo !== null) min = Math.min(min, lo)
+    if (hi !== null) max = Math.max(max, hi)
+  }
+  return { min: min === Infinity ? null : min, max: max === -Infinity ? null : max }
 }
 
 async function fetchForecast() {
-  if (!API_KEY || !latLon().lat) { console.log("weather: no latLon for forecast"); return }
+  if (!API_KEY) { setForecastStatus("error"); return }
+  const { lat, lon } = latLon()
+  if (!lat) { console.log("weather: no latLon for forecast"); return }
   console.log("weather: fetching forecast")
-  try {
-    const data = await safeJson(await fetch(`https://api.openweathermap.org/data/2.5/forecast?lat=${latLon().lat}&lon=${latLon().lon}&appid=${API_KEY}&units=metric`).catch(() => null))
-    if (!data?.list) { console.error("weather: forecast no list", data); return }
-    console.log("weather: got forecast", data.list.length, "entries")
+  const data = await fetchJson(
+    `https://api.openweathermap.org/data/2.5/forecast?lat=${encodeURIComponent(lat)}` +
+    `&lon=${encodeURIComponent(lon)}&appid=${API_KEY}&units=${UNITS}`,
+  )
+  if (!data || !Array.isArray(data.list) || !data.list.length) {
+    console.error("weather: forecast no list", data?.cod, data?.message)
+    if (forecast().length === 0) setForecastStatus("error")
+    return
+  }
 
-    const todayPop = data.list[0] ? Math.round((data.list[0].pop || 0) * 100).toString() : "0"
-    setWeather({ ...weather(), pop: todayPop })
+  const tz = num(data.city?.timezone) ?? weather().timezone
+    ?? -new Date().getTimezoneOffset() * 60
 
-    const days: Record<string, any> = {}
-    for (const item of data.list) {
-      const date = item.dt_txt.split(" ")[0]
-      if (!days[date]) days[date] = { tempMin: 99, tempMax: -99, humidity: 0, wind: 0, precip: 0, pop: 0, count: 0, desc: "", icon: "" }
-      days[date].tempMin = Math.min(days[date].tempMin, item.main.temp_min)
-      days[date].tempMax = Math.max(days[date].tempMax, item.main.temp_max)
-      days[date].humidity += item.main.humidity
-      days[date].wind += (item.wind.speed || 0) * 3.6
-      days[date].precip += (item.rain && item.rain["3h"]) || 0
-      days[date].pop = Math.max(days[date].pop, (item.pop || 0) * 100)
-      days[date].count++
-      const isDay = item.weather[0].icon.endsWith("d")
-      if (item.dt_txt.includes("12:00")) {
-        days[date].desc = item.weather[0].description.replace(/\b\w/g, (c: string) => c.toUpperCase())
-        days[date].icon = mapWeatherIcon(item.weather[0].id, isDay)
-      }
+  const buckets = new Map<string, any[]>()
+  for (const item of data.list) {
+    const dt = num(item?.dt)
+    if (dt === null) continue
+    const key = localDayKey(dt, tz)
+    const bucket = buckets.get(key)
+    if (bucket) bucket.push(item)
+    else buckets.set(key, [item])
+  }
+  const ordered = [...buckets.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1))
+  if (!ordered.length) {
+    console.error("weather: forecast grouped to no days")
+    setForecastStatus("error")
+    return
+  }
+
+  // Today's real range feeds the TEMP row when the current observation reports
+  // identical min/max, and today's first probability feeds the ODDS row.
+  const today = forecastRange(ordered[0][1])
+  const todayPop = num(ordered[0][1][0]?.pop)
+  setWeather({
+    ...weather(),
+    todayMin: today.min,
+    todayMax: today.max,
+    pop: todayPop === null ? null : Math.round(todayPop * 100),
+  })
+
+  // The first bucket is the in-progress local day at the start of the window.
+  // Render only complete days (8 three-hour slots) so no row shows a half day.
+  // If four complete days precede the horizon's final partial day, render that
+  // fifth row explicitly marked partial instead of dropping it or mislabelling
+  // it as complete.
+  const firstComplete = ordered[0][1].length >= 8
+  const candidates = firstComplete ? ordered : ordered.slice(1)
+  const days: ForecastDay[] = []
+  for (let i = 0; i < candidates.length && days.length < 5; i++) {
+    const [key, items] = candidates[i]
+    const last = i === candidates.length - 1
+    // Every bucket except the horizon's last one is fully covered. Counting
+    // eight slots is only meaningful for the boundary bucket: local-day
+    // grouping is fixed-offset, so an interior day normally has eight but a
+    // DST edge can legitimately have seven.
+    const complete = items.length >= 8 || !last
+    if (!complete) {
+      if (days.length === 4) days.push(buildForecastDay(key, items, tz, true))
+      break
     }
-    const newForecast = Object.entries(days).slice(1, 6).map(([date, d]: [string, any]) => ({
-      day: new Date(date).toLocaleDateString("en", { weekday: "short" }),
-      temp: `${Math.round(d.tempMin)}-${Math.round(d.tempMax)}`,
-      desc: d.desc || "N/A",
-      humidity: Math.round(d.humidity / d.count).toString(),
-      wind: (d.wind / d.count).toFixed(1),
-      precip: d.precip.toFixed(1),
-      pop: Math.round(d.pop).toString(),
-    }))
-    if (forecast().length === newForecast.length &&
-        newForecast.every((f, i) => f.day === forecast()[i].day && f.temp === forecast()[i].temp))
-      return
-    setForecast(newForecast)
-  } catch (e) { console.error("weather forecast:", e) }
+    days.push(buildForecastDay(key, items, tz, false))
+  }
+
+  if (!days.length) {
+    console.error("weather: no complete forecast days available")
+    setForecastStatus("error")
+    return
+  }
+  // Always replace the array: humidity, wind, precipitation and icons must
+  // refresh even when the day names and ranges are unchanged.
+  setForecast(days)
+  setForecastStatus("ok")
+  setWeatherReady(true)
 }
 
-// `refreshLocation` exists because latLon is pre-seeded from the on-disk cache
-// at startup, which makes `!latLon().lat` permanently false. Guarding location
-// detection on it meant fetchLocation() never ran on startup, on poll, or on
-// reconnect, and the widget stayed pinned to whatever coordinates were cached.
-// Callers that need live detection pass true.
+// ── Polling ─────────────────────────────────────────────────────────────
+// `refreshLocation` exists because latLon may be pre-seeded from disk, which
+// makes `!latLon().lat` false even though the cached position is old. Callers
+// that need live detection pass true.
+//
+// A single in-flight update is shared by every caller. Startup otherwise fired
+// three location refreshes nearly simultaneously (explicit init, the interval's
+// immediate tick and the NetworkMonitor event), each racing the others.
+let updateInFlight: Promise<void> | null = null
+let queuedRefresh = false
+let lastLocationRefresh = 0
+
 async function updateWeather(refreshLocation = false): Promise<void> {
-  let located = false
-  if (refreshLocation || !latLon().lat) {
-    located = await fetchLocation()
+  if (updateInFlight) {
+    if (refreshLocation) queuedRefresh = true
+    return updateInFlight
   }
-  // `located` false with coords present just means we reused the seed; what
-  // actually gates the fetch is having coordinates at all.
-  if (latLon().lat) {
+
+  updateInFlight = (async () => {
+    const recentlyRefreshed = lastLocationRefresh > 0
+      && Date.now() - lastLocationRefresh < LOCATION_REFRESH_COOLDOWN_MS
+    let locate = refreshLocation
+    if (locate && recentlyRefreshed) {
+      console.log("weather: location was just refreshed, reusing it")
+      locate = false
+    }
+    // With no coordinates at all, detection is the only useful work. Skip it
+    // when a detection attempt just failed, so a burst of startup callers does
+    // not turn into a burst of geocoder requests.
+    if (!latLon().lat && !recentlyRefreshed) locate = true
+
+    if (locate) {
+      lastLocationRefresh = Date.now()
+      await fetchLocation()
+    }
+
+    if (!latLon().lat) {
+      const current = weather()
+      if (current.temp === null) {
+        setWeather({ ...current, status: "error", description: "Weather unavailable — retrying" })
+      }
+      if (forecast().length === 0) setForecastStatus("error")
+      console.error("weather: no coordinates after location detection, skipping fetch")
+      return
+    }
+
     await Promise.all([fetchWeather(), fetchForecast()])
-  } else {
-    console.error("weather: no coordinates after location detection, skipping fetch")
+  })()
+
+  try {
+    await updateInFlight
+  } finally {
+    updateInFlight = null
+    if (queuedRefresh) {
+      queuedRefresh = false
+      updateWeather(true).catch((e) => console.error("weather refresh:", e))
+    }
   }
-  if (refreshLocation && !located) console.error("weather: location detection failed")
 }
 
 interval(intervals.weather, () => { updateWeather(false).catch((e) => console.error("weather poll:", e)) })
@@ -582,6 +943,56 @@ Gio.NetworkMonitor.get_default()?.connect("network-changed", (_m: any, online: b
   updateWeather(true).catch((e) => console.error("weather reconnect:", e))
 })
 updateWeather(true).catch((e) => console.error("weather location init:", e))
+
+// ── Display helpers ─────────────────────────────────────────────────────
+function tempText(value: number | null): string {
+  return value === null ? "" : `${Math.round(value)}${U.temp}`
+}
+
+function rangeFor(min: number | null, max: number | null): string | null {
+  if (min === null || max === null || Math.round(min) === Math.round(max)) return null
+  return `${Math.round(min)}-${Math.round(max)}${U.temp}`
+}
+
+function tempRangeText(): string {
+  const w = weather()
+  // Current min == max is common and rendered a degenerate "28-28°C". Fall
+  // back to today's forecast range, then to feels-like.
+  return rangeFor(w.tempMin, w.tempMax)
+    ?? rangeFor(w.todayMin, w.todayMax)
+    ?? (w.feelsLike === null ? "" : `Feels ${tempText(w.feelsLike)}`)
+}
+
+function descriptionText(): string {
+  const w = weather()
+  if (w.description) return w.description
+  return w.status === "error" ? "Weather unavailable — retrying" : ""
+}
+
+function windDirText(): string {
+  const deg = weather().windDeg
+  if (deg === null) return ""
+  const normalized = ((deg % 360) + 360) % 360
+  return `${ARROWS[Math.round(normalized / 45) % 8]} ${CARDINALS[Math.round(normalized / 22.5) % 16]}`
+}
+
+function visibilityText(): string {
+  const metres = weather().visibility
+  if (metres === null) return ""
+  return `${(metres * U.visibilityFactor).toFixed(1)} ${U.visibility}`
+}
+
+function observedText(): string {
+  const w = weather()
+  if (w.observedAt === null) return "Not updated yet"
+  // Observation time in the city's own timezone, not the fetch time and not
+  // this machine's timezone.
+  const tz = w.timezone ?? -new Date().getTimezoneOffset() * 60
+  const local = new Date((w.observedAt + tz) * 1000)
+  const stamp = `${pad2(local.getUTCHours())}:${pad2(local.getUTCMinutes())}`
+  const stale = clock() - w.observedAt * 1000 > STALE_AFTER_MS
+  return `Observed ${stamp}${stale ? " · stale" : ""}`
+}
 
 export function WeatherBox() {
   return (
@@ -597,10 +1008,7 @@ export function WeatherBox() {
           class="gray1"
           hexpand
           xalign={0}
-          label={createComputed(() => {
-            const l = location()
-            return `${l.city}${l.country ? `, ${l.country}` : ""}`
-          })}
+          label={createComputed(() => placeText(location()))}
         />
       </box>
 
@@ -613,7 +1021,7 @@ export function WeatherBox() {
           xalign={0}
           hexpand
           class="weather-desc"
-          label={createComputed(() => weather().description)}
+          label={createComputed(descriptionText)}
         />
         <label
           ellipsize={3}
@@ -630,41 +1038,45 @@ export function WeatherBox() {
           label={createComputed(() => moon().icon)}
         />
       </box>
-      <box>
+      <box visible={createComputed(() => weather().temp !== null)}>
         <box class="weather-row">
-          <image class="weather-icon" marginStart={10} file={createComputed(() => `${ICON_DIR}${weather().icon}.png`)} pixelSize={100} />
-          <label maxWidthChars={8} class="weather-temp" label={createComputed(() => `${weather().temp}°C`)} xalign={0} />
+          <image class="weather-icon" marginStart={10} file={createComputed(() => `${ICON_DIR}${weather().icon ?? "clearsky_day"}.png`)} pixelSize={100} />
+          <label maxWidthChars={8} class="weather-temp" label={createComputed(() => tempText(weather().temp))} xalign={0} />
         </box>
           <box marginStart={15} orientation={Gtk.Orientation.VERTICAL}>
-          <box>
+          <box visible={createComputed(() => tempRangeText() !== "")}>
             <label class="accent" label="TEMP: " />
-            <label ellipsize={3} maxWidthChars={15} label={createComputed(() => `${weather().tempMin}-${weather().tempMax}°C`)} />
+            <label ellipsize={3} maxWidthChars={15} label={createComputed(tempRangeText)} />
           </box>
-          <box>
+          <box visible={createComputed(() => weather().precipitation !== null)}>
             <label class="accent" label="PRECIPITATION: " />
-            <label ellipsize={3} maxWidthChars={10} label={createComputed(() => `${weather().precipitation} mm`)} />
+            <label ellipsize={3} maxWidthChars={10} label={createComputed(() => `${(weather().precipitation ?? 0).toFixed(1)} mm`)} />
             <label hexpand />
-            <label class="accent" label="ODDS: " />
-            <label ellipsize={3} maxWidthChars={6} label={createComputed(() => `${weather().pop}%`)} />
+            <box visible={createComputed(() => weather().pop !== null)}>
+              <label class="accent" label="ODDS: " />
+              <label ellipsize={3} maxWidthChars={6} label={createComputed(() => `${Math.round(weather().pop ?? 0)}%`)} />
+            </box>
           </box>
-          <box>
+          <box visible={createComputed(() => weather().humidity !== null)}>
             <label class="accent" label="HUMIDITY: " />
-            <label ellipsize={3} maxWidthChars={6} label={createComputed(() => `${weather().humidity}%`)} />
+            <label ellipsize={3} maxWidthChars={6} label={createComputed(() => `${weather().humidity ?? 0}%`)} />
           </box>
-          <box>
+          <box visible={createComputed(() => weather().pressure !== null)}>
             <label class="accent" label="PRESSURE: " />
-            <label ellipsize={3} maxWidthChars={10} label={createComputed(() => `${weather().pressure} hPa`)} />
+            <label ellipsize={3} maxWidthChars={10} label={createComputed(() => `${weather().pressure ?? 0} hPa`)} />
           </box>
-          <box>
+          <box visible={createComputed(() => weather().windSpeed !== null)}>
             <label class="accent" label="WINDS: " />
-            <label ellipsize={3} maxWidthChars={10} label={createComputed(() => `${weather().windSpeed} km/h`)} />
+            <label ellipsize={3} maxWidthChars={10} label={createComputed(() => `${(weather().windSpeed ?? 0).toFixed(1)} ${U.wind}`)} />
             <label hexpand />
-            <label class="accent" label="DIRECTION: " />
-            <label ellipsize={3} maxWidthChars={10} label={createComputed(() => `${weather().windDirIcon} ${weather().windDir}`)} />
+            <box visible={createComputed(() => weather().windDeg !== null)}>
+              <label class="accent" label="DIRECTION: " />
+              <label ellipsize={3} maxWidthChars={10} label={createComputed(windDirText)} />
+            </box>
           </box>
-          <box>
+          <box visible={createComputed(() => weather().visibility !== null)}>
             <label class="accent" label="VISIBILITY: " />
-            <label ellipsize={3} maxWidthChars={10} label={createComputed(() => `${weather().visibility} km`)} />
+            <label ellipsize={3} maxWidthChars={10} label={createComputed(visibilityText)} />
           </box>
         </box>
       </box>
@@ -684,19 +1096,31 @@ export function WeatherBox() {
         <For each={forecast}>
           {(item) => (
             <box>
-              <label ellipsize={3} maxWidthChars={5} label={item.day} widthRequest={50} xalign={0} />
+              <label ellipsize={3} maxWidthChars={5} label={`${item.day}${item.partial ? "*" : ""}`} widthRequest={50} xalign={0} />
               <label class="gray2 weather-col" ellipsize={3} maxWidthChars={15} label={item.desc} widthRequest={100} xalign={0} />
-              <label ellipsize={3} maxWidthChars={8} class="temp-col" label={`${item.temp}°C`} widthRequest={55} xalign={0} />
-              <label ellipsize={3} maxWidthChars={5} class="hmd-col" label={`${item.humidity}%`} widthRequest={50} xalign={0} />
-              <label ellipsize={3} maxWidthChars={8} class="wind-col" label={`${item.wind}km/h`} widthRequest={55} xalign={0} />
-              <label ellipsize={3} maxWidthChars={6} class="prec-col" label={`${item.precip}mm`} widthRequest={55} xalign={0} />
-              <label ellipsize={3} maxWidthChars={5} label={`${item.pop}%`} xalign={1} hexpand />
+              <label ellipsize={3} maxWidthChars={8} class="temp-col" label={rangeFor(item.tempMin, item.tempMax) ?? "—"} widthRequest={55} xalign={0} />
+              <label ellipsize={3} maxWidthChars={5} class="hmd-col" label={item.humidity === null ? "—" : `${item.humidity}%`} widthRequest={50} xalign={0} />
+              <label ellipsize={3} maxWidthChars={8} class="wind-col" label={item.wind === null ? "—" : `${item.wind.toFixed(1)}${U.wind}`} widthRequest={55} xalign={0} />
+              <label ellipsize={3} maxWidthChars={6} class="prec-col" label={`${item.precip.toFixed(1)}mm`} widthRequest={55} xalign={0} />
+              <label ellipsize={3} maxWidthChars={5} label={item.pop === null ? "—" : `${item.pop}%`} xalign={1} hexpand />
             </box>
           )}
         </For>
+        <label
+          class="gray2"
+          xalign={0}
+          label="* partial day"
+          visible={createComputed(() => forecast().some((d) => d.partial))}
+        />
+        <label
+          class="gray2"
+          xalign={0}
+          label="Forecast unavailable"
+          visible={createComputed(() => forecastStatus() === "error" && forecast().length === 0)}
+        />
       </box>
       <box class="hr-line" />
-      <label ellipsize={3} maxWidthChars={30} class="green" label={createComputed(() => `Last Update: ${weather().updateTime}`)} xalign={0} />
+      <label ellipsize={3} maxWidthChars={30} class="green" label={createComputed(observedText)} xalign={0} />
     </box>
   )
 }
