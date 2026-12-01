@@ -1,7 +1,7 @@
 import app from "ags/gtk4/app"
 import { Astal, Gdk, Gtk } from "ags/gtk4"
 import { createEffect, createState, type Accessor } from "ags"
-import { timeout } from "ags/time"
+import { interval, timeout } from "ags/time"
 import Pango from "gi://Pango?version=1.0"
 import { rightColumnWidgets, leftColumnWidgets } from "../config"
 import { hwReady } from "../data"
@@ -74,8 +74,22 @@ function usableColumnHeight(): number {
 // the 2px body gutter those requests would push the layer surface back to
 // 401-402px, so every "fill the column" request is reduced by the gutter. The
 // widest real budget is Market's 396px, which still fits in 397px.
+function requestedWidth(widget: Gtk.Widget): number {
+  const anyWidget = widget as any
+  try {
+    if (typeof anyWidget.get_width_request === "function") {
+      return Number(anyWidget.get_width_request()) || 0
+    }
+  } catch {}
+  try {
+    const width = anyWidget.width_request ?? anyWidget.widthRequest
+    return typeof width === "number" ? width : 0
+  } catch {}
+  return 0
+}
+
 function fitColumnWidths(root: Gtk.Widget): void {
-  if (root.get_width_request() >= COLUMN_WIDTH) {
+  if (requestedWidth(root) >= COLUMN_WIDTH) {
     root.set_size_request(COLUMN_CONTENT_WIDTH, -1)
   }
   let node = root.get_first_child()
@@ -85,6 +99,48 @@ function fitColumnWidths(root: Gtk.Widget): void {
   }
 }
 
+// Weather.tsx's forecast cells are the only width-requested labels in that
+// widget. Their stock 50/100/55/50/55/55 columns plus the Rain% label need
+// ~409px, which is why the left surface used to grow to 402px. Shrink just
+// those cells to 48/92/54/48/54/54 (350px); Rain% is right-aligned in the
+// remaining 397px content box, so it still ends at the 2px gutter.
+const FORECAST_WIDTHS: Record<number, number> = {
+  50: 48,
+  100: 92,
+  55: 54,
+}
+
+function fitWeatherForecast(root: Gtk.Widget): void {
+  let node = root.get_first_child()
+  while (node) {
+    if (node instanceof Gtk.Label) {
+      const stock = requestedWidth(node)
+      const fitted = FORECAST_WIDTHS[stock]
+      if (fitted) node.set_size_request(fitted, -1)
+    }
+    fitWeatherForecast(node)
+    node = node.get_next_sibling()
+  }
+}
+
+// Process tables and forecast rows are built after the first data poll, and
+// can be rebuilt when their lists change. Keep one low-frequency pass over the
+// mounted widgets so new 399px rows cannot push the surface past 399px again.
+const columnRoots = new Set<Gtk.Widget>()
+const weatherRoots = new Set<Gtk.Widget>()
+let widthWatchStarted = false
+
+function watchColumnWidths(root: Gtk.Widget, isWeather: boolean): void {
+  columnRoots.add(root)
+  if (isWeather) weatherRoots.add(root)
+  if (widthWatchStarted) return
+  widthWatchStarted = true
+  interval(2000, () => {
+    for (const node of columnRoots) fitColumnWidths(node)
+    for (const node of weatherRoots) fitWeatherForecast(node)
+  })
+}
+
 // Weather.tsx sets both wrap and ellipsize on its city and condition labels.
 // GTK ignores ellipsize while wrap is on, which lets long text grow the row and
 // reintroduce the width/height overflow this layout is meant to bound. Clear
@@ -92,10 +148,11 @@ function fitColumnWidths(root: Gtk.Widget): void {
 function normalizeWeatherLabels(root: Gtk.Widget): void {
   let node: Gtk.Widget | null = root.get_first_child()
   while (node) {
-    if (node instanceof Gtk.Label &&
-        node.get_wrap() &&
-        node.get_ellipsize() !== Pango.EllipsizeMode.NONE) {
-      node.set_wrap(false)
+    if (node instanceof Gtk.Label) {
+      const label = node as any
+      const wrap = typeof label.get_wrap === "function" ? label.get_wrap() : false
+      const ellipsize = typeof label.get_ellipsize === "function" ? label.get_ellipsize() : 0
+      if (wrap && ellipsize !== Pango.EllipsizeMode.NONE) node.set_wrap(false)
     }
     normalizeWeatherLabels(node)
     node = node.get_next_sibling()
@@ -112,7 +169,11 @@ function Reveal({ index, name, child }: { index: number; name: string; child: Gt
   revealer.set_child(child)
 
   fitColumnWidths(child)
-  if (name === "WeatherBox") normalizeWeatherLabels(child)
+  if (name === "WeatherBox") {
+    normalizeWeatherLabels(child)
+    fitWeatherForecast(child)
+  }
+  watchColumnWidths(child, name === "WeatherBox")
 
   const [slotReady, setSlotReady] = createState(false)
   // Widgets without a readiness signal only need their stagger slot. Widgets
