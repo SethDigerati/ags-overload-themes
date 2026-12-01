@@ -91,12 +91,6 @@ export function MusicBox() {
           // share that geometry, so rows never shift a pixel when a track
           // gains or loses artwork.
           const outerSize = size + 4
-          const hasMeta = Boolean(
-            (MUSIC_OPTIONS.show.has("duration") && item.duration) ||
-            (MUSIC_OPTIONS.show.has("plays") && item.playcount) ||
-            (MUSIC_OPTIONS.show.has("artist_plays") && item.artistPlaycount) ||
-            (MUSIC_OPTIONS.show.has("played") && item.listenedAt)
-          )
           return (
             <box orientation={Gtk.Orientation.VERTICAL}>
               <box>
@@ -147,20 +141,29 @@ export function MusicBox() {
                     <label class="accent" label="Album: " xalign={0} />
                     <label ellipsize={3} maxWidthChars={32} class="gray3" label={item.album} xalign={0} hexpand />
                   </box>
-                  {hasMeta ? (
+                  {MUSIC_OPTIONS.show.has("duration") && item.duration ? (
                     <box>
+                      <label class="accent" label="Duration: " xalign={0} />
                       <label
                         ellipsize={3}
-                        maxWidthChars={42}
+                        maxWidthChars={30}
                         class="gray3"
                         label={createComputed(() => {
-                          const parts: string[] = []
-                          if (MUSIC_OPTIONS.show.has("duration") && item.duration) parts.push(item.duration)
+                          const parts = [item.duration!]
                           if (MUSIC_OPTIONS.show.has("plays") && item.playcount) parts.push(`${item.playcount} plays`)
                           if (MUSIC_OPTIONS.show.has("artist_plays") && item.artistPlaycount) parts.push(`${item.artistPlaycount} artist`)
-                          if (MUSIC_OPTIONS.show.has("played") && item.listenedAt) parts.push(formatRelativeTime(item.listenedAt, nowMs()))
                           return parts.join(" · ")
                         })}
+                        xalign={0}
+                      />
+                    </box>
+                  ) : null}
+                  {idx.peek() === 0 && MUSIC_OPTIONS.show.has("played") && item.listenedAt ? (
+                    <box>
+                      <label class="accent" label="Last listened: " xalign={0} />
+                      <label
+                        class="gray3"
+                        label={createComputed(() => formatRelativeTime(item.listenedAt!, nowMs()))}
                         xalign={0}
                       />
                     </box>
