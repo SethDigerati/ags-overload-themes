@@ -39,7 +39,7 @@ export function CpuBox() {
         <label wrap ellipsize={3} maxWidthChars={20} class="gray1" label={freq} xalign={1}
           visible={createComputed(() => freq() !== "")} />
       </box>
-      {graphs.cpu && <Graph data={cpuGraphData} width={399} height={50} className="cpu-graph" max={100} />}
+      {graphs.cpu && <Graph data={cpuGraphData} width={399} height={50} className="cpu-graph" />}
       <box orientation={Gtk.Orientation.VERTICAL} spacing={2}>
         <label wrap ellipsize={3} maxWidthChars={30} class="gray2" xalign={0} label="No core data"
           visible={createComputed(() => coreRows().length === 0)} />

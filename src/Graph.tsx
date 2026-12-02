@@ -4,12 +4,8 @@ import Cairo from "gi://cairo"
 
 // Values are 0-100 percentages, so anything under half a point is invisible.
 const EPSILON = 0.5
-// A 1.5px stroke centred exactly on y = 0 or y = h is half clipped, and a
-// full-scale sample would sit flush against the panel edge. Inset every
-// point by less than a pixel.
-const INSET = 0.75
 
-export function Graph({ data, width, height, reversed, className, max }: { data: () => number[]; width: number; height: number; reversed?: boolean; className?: string; max?: number }) {
+export function Graph({ data, width, height, reversed, className }: { data: () => number[]; width: number; height: number; reversed?: boolean; className?: string }) {
   const area = new Gtk.DrawingArea()
   area.set_size_request(width, height)
   area.hexpand = true
@@ -44,33 +40,19 @@ export function Graph({ data, width, height, reversed, className, max }: { data:
 
     const n = vals.length
     const step = w / (n - 1)
-    const top = INSET
-    const bottom = Math.max(top, h - INSET)
-    const span = bottom - top
 
-    // A fixed ceiling keeps a percentage chart honest: 5% load draws a low
-    // line instead of stretching to the top. Without one the chart keeps its
-    // adaptive scale (memory, network rates), which have no natural maximum.
-    const fixedMax = typeof max === "number" && Number.isFinite(max) && max > 0 ? max : 0
-
-    // One pass: sanitise, clamp and find the adaptive scale.
-    const fixed = new Array<number>(n)
-    let scale = fixedMax || 1
-    for (let i = 0; i < n; i++) {
-      const raw = Number(vals[i])
-      let v = Number.isFinite(raw) ? raw : 0
-      if (v < 0) v = 0
-      if (fixedMax) v = Math.min(v, fixedMax)
-      fixed[i] = v
-      if (!fixedMax && v > scale) scale = v
-    }
-
+    // Single pass for both the scale and the polyline points.
+    let max = 1
     const ys = new Array<number>(n)
     for (let i = 0; i < n; i++) {
-      const frac = scale > 0 ? fixed[i] / scale : 0
-      ys[i] = reversed ? top + frac * span : bottom - frac * span
+      const v = vals[i]
+      if (v > max) max = v
     }
-    const yOrigin = reversed ? top : bottom
+    const hOverMax = h / max
+    for (let i = 0; i < n; i++) {
+      ys[i] = reversed ? vals[i] * hOverMax : h - vals[i] * hOverMax
+    }
+    const yOrigin = reversed ? 0 : h
 
     cr.moveTo(0, yOrigin)
     for (let i = 0; i < n; i++) cr.lineTo(i * step, ys[i])
@@ -95,11 +77,7 @@ export function Graph({ data, width, height, reversed, className, max }: { data:
     if (vals.length === lastFrame.length) {
       let same = true
       for (let i = 0; i < vals.length; i++) {
-        // Match what the drawing path actually renders, so a NaN sample
-        // cannot leave a stale line on screen.
-        const a = Number.isFinite(Number(vals[i])) ? Number(vals[i]) : 0
-        const b = Number.isFinite(Number(lastFrame[i])) ? Number(lastFrame[i]) : 0
-        if (Math.abs(a - b) > EPSILON) { same = false; break }
+        if (Math.abs(vals[i] - lastFrame[i]) > EPSILON) { same = false; break }
       }
       if (same) return
     }
