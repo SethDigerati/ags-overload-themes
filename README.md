@@ -201,11 +201,11 @@ metric. Do not commit your credentials.
 | Market  | Binance WebSocket + open.er-api.com | Yes | No | Live ticker; 10 min FX/history |
 | Quote   | ZenQuotes.io                    | Yes     | Optional | 5 min; cached between polls |
 
-Music artwork and the Weather location live under `/tmp/ags/` (`music/` and
-`weather/location.json`). That is tmpfs: both are cleared on reboot. Quote
-caches its JSON and author avatars under the XDG cache directory
-(`${XDG_CACHE_HOME:-~/.cache}/ags/quote`), so it survives reboots. No
-credentials are written to any cache.
+Music artwork lives under `/tmp/ags/music/`, which is tmpfs and cleared on
+reboot. The Weather location and Quote JSON/avatars live under the XDG cache
+directory (`${XDG_CACHE_HOME:-~/.cache}/ags/weather/location.json` and
+`.../ags/quote`), so they survive reboots. No credentials are written to any
+cache.
 
 ## Repository Structure
 

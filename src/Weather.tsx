@@ -3,13 +3,17 @@ import { createState, createComputed, For } from "ags"
 import { interval } from "ags/time"
 import { fetch } from "ags/fetch"
 import Gio from "gi://Gio?version=2.0"
+import GLib from "gi://GLib?version=2.0"
 import { env, projectRoot, intervals } from "../config"
 import { readFile, writeFile, execAsyncRaw } from "./util"
 
 const API_KEY = env.WEATHER_API_KEY || ""
 const ICON_DIR = `${projectRoot}/assets/icons/`
-const LOCATION_CACHE = "/tmp/ags/weather/location.json"
-const REQUEST_TIMEOUT_MS = 10_000
+const LOCATION_CACHE = `${GLib.get_user_cache_dir()}/ags/weather/location.json`
+// Older builds wrote the location to tmpfs, so it vanished on reboot. Keep
+// reading that path once, then migrate it into the XDG cache above.
+const LEGACY_LOCATION_CACHE = "/tmp/ags/weather/location.json"
+const REQUEST_TIMEOUT_MS = 20_000
 // Long enough to collapse the startup burst, short enough that a reconnect
 // after a failed lookup still retries promptly.
 const LOCATION_REFRESH_COOLDOWN_MS = 5_000
@@ -71,9 +75,9 @@ function titleCase(value: string): string {
 }
 
 // ── Location cache ──────────────────────────────────────────────────────
-function loadCachedLocation(): { city: string; country: string; lat: string; lon: string } | null {
+function readLocationCache(path: string): { city: string; country: string; lat: string; lon: string } | null {
   try {
-    const raw = readFile(LOCATION_CACHE)
+    const raw = readFile(path)
     if (!raw) return null
     const data = JSON.parse(raw)
     if (data && data.lat && data.lon) {
@@ -86,6 +90,20 @@ function loadCachedLocation(): { city: string; country: string; lat: string; lon
     }
   } catch { /* ignore corrupt cache */ }
   return null
+}
+
+function loadCachedLocation(): { city: string; country: string; lat: string; lon: string } | null {
+  const current = readLocationCache(LOCATION_CACHE)
+  if (current) return current
+
+  const legacy = readLocationCache(LEGACY_LOCATION_CACHE)
+  if (legacy) {
+    try {
+      writeFile(LOCATION_CACHE, JSON.stringify(legacy))
+      console.log("weather: migrated location cache to XDG")
+    } catch (e) { console.error("weather cache migration:", e) }
+  }
+  return legacy
 }
 
 // An explicit city name pinned in .env. WEATHER_NAME is the preferred alias;
@@ -107,6 +125,12 @@ function pinnedCity(): string {
 
 function hasPinnedCoords(): boolean {
   return !!(String(env.WEATHER_LAT ?? "").trim() && String(env.WEATHER_LON ?? "").trim())
+}
+
+// `ags/fetch` parses URLs as unescaped, so send spaces as "+" instead of the
+// "%20" that GLib would turn back into a literal space in the query.
+function cityQuery(city: string): string {
+  return encodeURIComponent(city).replace(/%20/g, "+")
 }
 
 // Every geo-IP provider and OWM itself report the country as an ISO 3166-1
@@ -504,15 +528,22 @@ async function fetchLocation(): Promise<boolean> {
     return true
   }
 
-  // Tier 1: .env city name resolved through OWM's geocoder, which answers
-  // with `[{ name, state, country, lat, lon }]`. Handles WEATHER_NAME and
-  // WEATHER_CITY alike. A pinned city is authoritative: if it cannot be
-  // resolved we stop rather than silently showing weather from the ISP's hub.
+  // Tier 1: .env city name. A matching cache is authoritative and avoids a
+  // network round trip on every startup. Otherwise resolve through OWM's
+  // geocoder, which answers with `[{ name, state, country, lat, lon }]`.
+  // A pinned city is authoritative: if the geocoder fails, the current-weather
+  // call below resolves the same city by name rather than falling back to the
+  // ISP's hub via geo-IP.
   if (pinned) {
+    const cached = loadCachedLocation()
+    if (cached && cacheMatchesPin(cached.city, pinned)) {
+      console.log("weather: using cached coordinates for pinned city", pinned)
+      persistLocation(cached.city || pinned, cached.country, cached.lat, cached.lon)
+      return true
+    }
+
     console.log("weather: resolving .env city via OWM geocoder", pinned)
-    // `ags/fetch` parses URLs as unescaped, so send spaces as "+" instead of
-    // the "%20" that GLib would turn back into a literal space in the query.
-    const q = encodeURIComponent(pinned).replace(/%20/g, "+")
+    const q = cityQuery(pinned)
     const data = await fetchJson(
       `https://api.openweathermap.org/geo/1.0/direct?q=${q}&limit=1&appid=${API_KEY}`,
     )
@@ -528,13 +559,7 @@ async function fetchLocation(): Promise<boolean> {
       return true
     }
 
-    const cached = loadCachedLocation()
-    if (cached && cacheMatchesPin(cached.city, pinned)) {
-      console.log("weather: geocoder failed, reusing cached coordinates for", pinned)
-      persistLocation(cached.city || pinned, cached.country, cached.lat, cached.lon)
-      return true
-    }
-    console.error("weather: pinned city could not be resolved; not falling back to geo-IP")
+    console.error("weather: pinned city geocoder failed; using city query fallback")
     setLocation({ city: pinned, country: "" })
     return false
   }
@@ -645,18 +670,37 @@ async function fetchLocation(): Promise<boolean> {
   return false
 }
 
+// When a pinned city has no coordinates yet, OWM's current and forecast
+// responses still carry them. Cache the first pair we see so later polls can
+// use the normal lat/lon endpoints.
+function adoptCoordinates(coord: any, city: string, country: string) {
+  if (latLon().lat) return
+  const lat = num(coord?.lat)
+  const lon = num(coord?.lon)
+  if (lat === null || lon === null) return
+  const resolvedCity = city || pinnedCity() || "Custom"
+  const resolvedCountry = resolveCountry(country) || location().country
+  console.log("weather: coordinates resolved from city lookup", lat, lon)
+  persistLocation(resolvedCity, resolvedCountry, String(lat), String(lon))
+}
+
 async function fetchWeather() {
   if (!API_KEY) {
     setWeather({ ...weather(), status: "error", description: "Weather unavailable — no API key" })
     return
   }
   const { lat, lon } = latLon()
-  if (!lat) { console.log("weather: no latLon, skipping fetch"); return }
-  console.log("weather: fetching weather for", lat, lon)
-  const data = await fetchJson(
-    `https://api.openweathermap.org/data/2.5/weather?lat=${encodeURIComponent(lat)}` +
-    `&lon=${encodeURIComponent(lon)}&appid=${API_KEY}&units=${UNITS}`,
-  )
+  const pinned = pinnedCity()
+  const usingCity = !lat && !!pinned
+  if (!lat && !pinned) { console.log("weather: no latLon, skipping fetch"); return }
+  const url = usingCity
+    ? `https://api.openweathermap.org/data/2.5/weather?q=${cityQuery(pinned)}` +
+      `&appid=${API_KEY}&units=${UNITS}`
+    : `https://api.openweathermap.org/data/2.5/weather?lat=${encodeURIComponent(lat)}` +
+      `&lon=${encodeURIComponent(lon)}&appid=${API_KEY}&units=${UNITS}`
+  if (usingCity) console.log("weather: fetching current weather by pinned city", pinned)
+  else console.log("weather: fetching weather for", lat, lon)
+  const data = await fetchJson(url)
   if (!data || Array.isArray(data) || Number(data.cod) !== 200) {
     console.error("weather: empty/invalid current response", data?.cod, data?.message)
     // Keep the last good observation visible; the footer marks it stale.
@@ -665,6 +709,8 @@ async function fetchWeather() {
     }
     return
   }
+
+  if (usingCity) adoptCoordinates(data.coord, location().city || pinned, data.sys?.country)
 
   // OpenWeatherMap returns the exact meteorological municipality in
   // data.name and the ISO code in data.sys.country, which is more precise
@@ -799,17 +845,23 @@ function forecastRange(items: any[]): { min: number | null; max: number | null }
 async function fetchForecast() {
   if (!API_KEY) { setForecastStatus("error"); return }
   const { lat, lon } = latLon()
-  if (!lat) { console.log("weather: no latLon for forecast"); return }
-  console.log("weather: fetching forecast")
-  const data = await fetchJson(
-    `https://api.openweathermap.org/data/2.5/forecast?lat=${encodeURIComponent(lat)}` +
-    `&lon=${encodeURIComponent(lon)}&appid=${API_KEY}&units=${UNITS}`,
-  )
+  const pinned = pinnedCity()
+  const usingCity = !lat && !!pinned
+  if (!lat && !pinned) { console.log("weather: no latLon for forecast"); return }
+  const url = usingCity
+    ? `https://api.openweathermap.org/data/2.5/forecast?q=${cityQuery(pinned)}` +
+      `&appid=${API_KEY}&units=${UNITS}`
+    : `https://api.openweathermap.org/data/2.5/forecast?lat=${encodeURIComponent(lat)}` +
+      `&lon=${encodeURIComponent(lon)}&appid=${API_KEY}&units=${UNITS}`
+  console.log(usingCity ? "weather: fetching forecast by pinned city" : "weather: fetching forecast")
+  const data = await fetchJson(url)
   if (!data || !Array.isArray(data.list) || !data.list.length) {
     console.error("weather: forecast no list", data?.cod, data?.message)
     if (forecast().length === 0) setForecastStatus("error")
     return
   }
+
+  if (usingCity) adoptCoordinates(data.city?.coord, location().city || pinned, data.city?.country)
 
   const tz = num(data.city?.timezone) ?? weather().timezone
     ?? -new Date().getTimezoneOffset() * 60
@@ -843,9 +895,8 @@ async function fetchForecast() {
 
   // The first bucket is the in-progress local day at the start of the window.
   // Render only complete days (8 three-hour slots) so no row shows a half day.
-  // If four complete days precede the horizon's final partial day, render that
-  // fifth row explicitly marked partial instead of dropping it or mislabelling
-  // it as complete.
+  // If four complete days precede the horizon's final partial day, keep that
+  // fifth row instead of dropping it or mislabelling it as complete.
   const firstComplete = ordered[0][1].length >= 8
   const candidates = firstComplete ? ordered : ordered.slice(1)
   const days: ForecastDay[] = []
@@ -889,6 +940,32 @@ let activeRefresh = false
 let queuedRefresh = false
 let lastLocationRefresh = 0
 
+// A failed poll should recover on its own, not wait for the ten-minute
+// interval. Back off so a genuinely offline host does not hammer OWM.
+const RETRY_BASE_MS = 60_000
+const RETRY_MAX_MS = 5 * 60_000
+let retryTimer: any = null
+let retryDelay = RETRY_BASE_MS
+
+function clearRetry(): void {
+  if (retryTimer) {
+    clearTimeout(retryTimer)
+    retryTimer = null
+  }
+  retryDelay = RETRY_BASE_MS
+}
+
+function scheduleRetry(): void {
+  if (retryTimer) return
+  const delay = retryDelay
+  retryDelay = Math.min(retryDelay * 2, RETRY_MAX_MS)
+  console.log("weather: retrying in", Math.round(delay / 1000), "s")
+  retryTimer = setTimeout(() => {
+    retryTimer = null
+    updateWeather(!latLon().lat).catch((e) => console.error("weather retry:", e))
+  }, delay)
+}
+
 async function updateWeather(refreshLocation = false): Promise<void> {
   if (updateInFlight) {
     // If the running update already includes location detection, a second
@@ -917,13 +994,13 @@ async function updateWeather(refreshLocation = false): Promise<void> {
       await fetchLocation()
     }
 
-    if (!latLon().lat) {
+    if (!latLon().lat && !pinnedCity()) {
       const current = weather()
       if (current.temp === null) {
         setWeather({ ...current, status: "error", description: "Weather unavailable — retrying" })
       }
       if (forecast().length === 0) setForecastStatus("error")
-      console.error("weather: no coordinates after location detection, skipping fetch")
+      console.error("weather: no coordinates and no pinned city, skipping fetch")
       return
     }
 
@@ -938,6 +1015,10 @@ async function updateWeather(refreshLocation = false): Promise<void> {
     if (queuedRefresh) {
       queuedRefresh = false
       updateWeather(true).catch((e) => console.error("weather refresh:", e))
+    } else if (API_KEY && (weather().status === "error" || forecastStatus() === "error")) {
+      scheduleRetry()
+    } else {
+      clearRetry()
     }
   }
 }
@@ -1104,7 +1185,7 @@ export function WeatherBox() {
         <For each={forecast}>
           {(item) => (
             <box>
-              <label ellipsize={3} maxWidthChars={5} label={`${item.day}${item.partial ? "*" : ""}`} widthRequest={50} xalign={0} />
+              <label ellipsize={3} maxWidthChars={5} label={item.day} widthRequest={50} xalign={0} />
               <label class="gray2 weather-col" ellipsize={3} maxWidthChars={15} label={item.desc} widthRequest={100} xalign={0} />
               <label ellipsize={3} maxWidthChars={8} class="temp-col" label={rangeFor(item.tempMin, item.tempMax) ?? "—"} widthRequest={55} xalign={0} />
               <label ellipsize={3} maxWidthChars={5} class="hmd-col" label={item.humidity === null ? "—" : `${item.humidity}%`} widthRequest={50} xalign={0} />
@@ -1114,12 +1195,6 @@ export function WeatherBox() {
             </box>
           )}
         </For>
-        <label
-          class="gray2"
-          xalign={0}
-          label="* partial day"
-          visible={createComputed(() => forecast().some((d) => d.partial))}
-        />
         <label
           class="gray2"
           xalign={0}
