@@ -112,25 +112,6 @@ function decodeEscapes(s: string): string {
   catch { return s }
 }
 
-/**
- * `lsblk` joins several mountpoints with a literal `\x0a` in its plain
- * (non-JSON) output. Render the shortest one plus a `+N` overflow marker so a
- * four-mount partition cannot blow out the row.
- */
-function mountpointLabel(cell: string): string {
-  if (!cell) return ""
-  const all = cell
-    .split(/\\x0a/i)
-    .flatMap(part => decodeEscapes(part).split("\n"))
-    .map(part => part.trim())
-    .filter(Boolean)
-  if (!all.length) return ""
-  let first = all[0]
-  for (const candidate of all) if (candidate.length < first.length) first = candidate
-  const label = all.length > 1 ? `${first} +${all.length - 1}` : first
-  return label.length > 22 ? `${label.slice(0, 19)}...` : label
-}
-
 function formatLsblk(out: string): string {
   const lines: string[] = []
   for (const raw of out.split("\n")) {
@@ -142,9 +123,8 @@ function formatLsblk(out: string): string {
       n += dashes(17 - n.length)
       lines.push(`${n}(${size})`)
     } else if (type === "part") {
-      // Everything after the size/type columns is the mountpoint cell; a
-      // mountpoint containing a space survives the split as extra fields.
-      const mnt = mountpointLabel(parts.slice(3).join(" "))
+      let mnt = parts[3] || ""
+      if (mnt.length > 20) mnt = `${mnt.slice(0, 17)}...`
       let n = `  └--${name}`
       n += dashes(17 - n.length)
       const l = `${n}(${size})`
