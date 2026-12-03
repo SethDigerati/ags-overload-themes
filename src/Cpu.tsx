@@ -52,7 +52,7 @@ export function CpuBox() {
                   <box widthRequest={22} heightRequest={22} class="cpu-gauge" overflow={Gtk.Overflow.HIDDEN}>
                     <box hexpand={true} valign={Gtk.Align.END}
                       heightRequest={createComputed(() => Math.max(1, Math.round(((corePercs()[idx] ?? 0) / 100) * 20)))}
-                      cssClasses={createComputed(() => [(corePercs()[idx] ?? 0) >= 85 ? "cpu-yellow" : "cpu-white"])} />
+                      class="cpu-yellow" />
                   </box>
                   <label wrap ellipsize={3} maxWidthChars={5} class="gray2" label={`CPU${idx + 1}`} xalign={0.5} />
                 </box>
