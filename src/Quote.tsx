@@ -320,17 +320,6 @@ const quoteText = createComputed(() => {
   return phase() === "fetching" ? "Fetching today’s quote…" : "Quote unavailable"
 })
 
-// Only claim a cached quote when the fetch path failed; "fresh" is silent.
-const statusText = createComputed(() => {
-  if (!quote().text) return ""
-  switch (phase()) {
-    case "fresh": return ""
-    case "offline": return "Cached · offline"
-    case "fetching": return "Refreshing…"
-    default: return "Cached · stale"
-  }
-})
-
 export function QuoteBox() {
   return (
     <box orientation={Gtk.Orientation.VERTICAL} widthRequest={399}>
@@ -367,10 +356,6 @@ export function QuoteBox() {
         visible={createComputed(() => !!quote().author)}
         xalign={0}
       />
-      <box spacing={6}>
-        <label class="gray3" xalign={0} hexpand label={statusText} />
-        <label class="gray3" xalign={1} label="via ZenQuotes.io" />
-      </box>
     </box>
   )
 }
