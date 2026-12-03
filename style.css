@@ -48,17 +48,17 @@ scrolledwindow.column-scroll scrollbar slider {
   min-width: 2px;
   min-height: 24px;
   border-radius: 2px;
-  background-color: rgba(255, 224, 32, 0.35);
+  background-color: alpha(@accent, 0.35);
 }
 
 label.section-header {
-  color: #FFE020;
+  color: @accent;
   font-weight: bold;
   font-size: 11pt;
 }
 
 label.accent {
-  color: #FFE020;
+  color: @accent;
 }
 
 /* Currency marker in the MARKET price column. White so the "$" reads as a
@@ -68,7 +68,7 @@ label.price-dash {
 }
 
 label.quote-author {
-  color: #FFE020;
+  color: @accent;
   font-style: italic;
 }
 
@@ -169,7 +169,7 @@ box.cpu-red {
 
 .placeholder-icon {
   font-size: 24pt;
-  color: #FFE020;
+  color: @accent;
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.9);
 }
 
@@ -224,13 +224,13 @@ label.weather-temp {
 
 box.hr-line {
   min-height: 1px;
-  background: #FFFFFF;
+  background: @hr;
   margin: 1px 0;
 }
 
 box.hr-inline {
   min-height: 1px;
-  background: #FFFFFF;
+  background: @hr;
   margin: 0;
 }
 

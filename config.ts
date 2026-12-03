@@ -9,6 +9,7 @@ export const colors = {
   green: "#77B753",
   red: "#FF0000",
   white: "#FFFFFF",
+  hr: "#FFFFFF",
   gray1: "#FFFFFF",
   gray2: "#FFFFFF",
   gray3: "#FFFFFF",

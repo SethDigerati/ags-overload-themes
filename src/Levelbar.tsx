@@ -1,6 +1,7 @@
 import { Gtk } from "ags/gtk4"
 import { createEffect } from "ags"
 import Cairo from "gi://cairo"
+import { accentRgb } from "./theme"
 
 export function Levelbar({ value }: { value: () => number }) {
   const area = new Gtk.DrawingArea()
@@ -14,8 +15,8 @@ export function Levelbar({ value }: { value: () => number }) {
 
     if (fillW > 1) {
       const gradient = new Cairo.LinearGradient(0, 0, fillW, 0)
-      gradient.addColorStopRGBA(0, 1, 0.878, 0.125, 0)
-      gradient.addColorStopRGBA(1, 1, 0.878, 0.125, 1)
+      gradient.addColorStopRGBA(0, accentRgb[0], accentRgb[1], accentRgb[2], 0)
+      gradient.addColorStopRGBA(1, accentRgb[0], accentRgb[1], accentRgb[2], 1)
       cr.setSource(gradient)
       cr.rectangle(0, 0, fillW, h)
       cr.fill()

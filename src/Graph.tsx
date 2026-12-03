@@ -1,6 +1,7 @@
 import { Gtk } from "ags/gtk4"
 import { createEffect } from "ags"
 import Cairo from "gi://cairo"
+import { accentRgb } from "./theme"
 
 // Values are 0-100 percentages, so anything under half a point is invisible.
 const EPSILON = 0.5
@@ -22,11 +23,11 @@ export function Graph({ data, width, height, reversed, className }: { data: () =
     if (gradKey !== key || !gradFill) {
       const gradient = new Cairo.LinearGradient(0, 0, 0, h)
       if (reversed) {
-        gradient.addColorStopRGBA(0, 0.875, 0.753, 0.051, 0)
-        gradient.addColorStopRGBA(1, 0.875, 0.753, 0.051, 1)
+        gradient.addColorStopRGBA(0, accentRgb[0], accentRgb[1], accentRgb[2], 0)
+        gradient.addColorStopRGBA(1, accentRgb[0], accentRgb[1], accentRgb[2], 1)
       } else {
-        gradient.addColorStopRGBA(0, 0.875, 0.753, 0.051, 1)
-        gradient.addColorStopRGBA(1, 0.875, 0.753, 0.051, 0)
+        gradient.addColorStopRGBA(0, accentRgb[0], accentRgb[1], accentRgb[2], 1)
+        gradient.addColorStopRGBA(1, accentRgb[0], accentRgb[1], accentRgb[2], 0)
       }
       gradFill = gradient
       gradKey = key

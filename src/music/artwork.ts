@@ -1,4 +1,5 @@
 import GLib from "gi://GLib?version=2.0"
+import { colors } from "../../config"
 import { writeFile, exec } from "../util"
 import { httpGet, httpGetJson, queryString } from "./http"
 
@@ -8,7 +9,7 @@ export const DATA_DIR = "/tmp/ags/music"
 // ignores `filter:`, so the frosted-glass background is a small SVG whose
 // feGaussianBlur librsvg renders offscreen. GTK 4.22+ decodes SVG natively.
 // Written once when missing; bump the filename version to force a refresh.
-export const BLUR_PLACEHOLDER = `${DATA_DIR}/placeholder_blur_v4.svg`
+export const BLUR_PLACEHOLDER = `${DATA_DIR}/placeholder_blur_v5_${hashStr(colors.yellow)}.svg`
 
 export function ensureBlurPlaceholder(): void {
   try {
@@ -28,12 +29,12 @@ export function ensureBlurPlaceholder(): void {
     <circle cx="155" cy="155" r="55" fill="#FFFFFF" fill-opacity="0.30" />
 
     <!-- Theme gold blooms -->
-    <circle cx="140" cy="50" r="55" fill="#FFE020" fill-opacity="0.65" />
-    <circle cx="50" cy="145" r="50" fill="#E3C30D" fill-opacity="0.55" />
+    <circle cx="140" cy="50" r="55" fill="${colors.yellow}" fill-opacity="0.65" />
+    <circle cx="50" cy="145" r="50" fill="${colors.yellow}" fill-opacity="0.55" />
 
     <!-- Diagonal golden refraction lines that smear across the frosted glass -->
-    <line x1="15" y1="30" x2="175" y2="190" stroke="#FFE020" stroke-width="14" stroke-opacity="0.55" stroke-linecap="round" />
-    <line x1="50" y1="15" x2="190" y2="155" stroke="#FFE020" stroke-width="8" stroke-opacity="0.45" stroke-linecap="round" />
+    <line x1="15" y1="30" x2="175" y2="190" stroke="${colors.yellow}" stroke-width="14" stroke-opacity="0.55" stroke-linecap="round" />
+    <line x1="50" y1="15" x2="190" y2="155" stroke="${colors.yellow}" stroke-width="8" stroke-opacity="0.45" stroke-linecap="round" />
     <line x1="15" y1="95" x2="115" y2="195" stroke="#FFFFFF" stroke-width="8" stroke-opacity="0.35" stroke-linecap="round" />
   </g>
 </svg>`)
