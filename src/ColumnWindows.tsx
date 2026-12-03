@@ -47,8 +47,8 @@ const readiness: Record<string, Accessor<boolean> | undefined> = {
   MarketBox: marketReady,
 }
 
-const STAGGER_MS = 60
-const REVEAL_MS = 250
+const STAGGER_MS = 50
+const REVEAL_MS = 280
 
 // Gdk 4 exposes monitor geometry but not a work area, so bound every column to
 // the shortest monitor's height minus a fixed reserve for the shell panel.
@@ -127,8 +127,14 @@ function Reveal({ index, name, child }: { index: number; name: string; child: Gt
     })
   }
 
+  let entered = false
   createEffect(() => {
-    revealer.revealChild = slotReady() && dataReady()
+    const show = slotReady() && dataReady()
+    if (show && !entered) {
+      entered = true
+      child.add_css_class("widget-enter")
+    }
+    revealer.revealChild = show
   })
 
   return revealer
