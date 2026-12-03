@@ -1,8 +1,7 @@
 import app from "ags/gtk4/app"
 import { Astal, Gdk, Gtk } from "ags/gtk4"
 import { createEffect, createState, type Accessor } from "ags"
-import { interval, timeout } from "ags/time"
-import Pango from "gi://Pango?version=1.0"
+import { timeout } from "ags/time"
 import { rightColumnWidgets, leftColumnWidgets } from "../config"
 import { hwReady } from "../data"
 import { SystemBox } from "./System"
@@ -90,71 +89,14 @@ function requestedWidth(widget: Gtk.Widget): number {
 
 function fitColumnWidths(root: Gtk.Widget): void {
   if (requestedWidth(root) >= COLUMN_WIDTH) {
-    root.set_size_request(COLUMN_CONTENT_WIDTH, -1)
+    // Preserve the height request: graphs are DrawingAreas that ask for
+    // 399x50/399x40, and passing -1 here collapsed them to zero height.
+    const [, height] = root.get_size_request()
+    root.set_size_request(COLUMN_CONTENT_WIDTH, height)
   }
   let node = root.get_first_child()
   while (node) {
     fitColumnWidths(node)
-    node = node.get_next_sibling()
-  }
-}
-
-// Weather.tsx's forecast cells are the only width-requested labels in that
-// widget. Their stock 50/100/55/50/55/55 columns plus the Rain% label need
-// ~409px, which is why the left surface used to grow to 402px. Shrink just
-// those cells to 48/92/54/48/54/54 (350px); Rain% is right-aligned in the
-// remaining 397px content box, so it still ends at the 2px gutter.
-const FORECAST_WIDTHS: Record<number, number> = {
-  50: 48,
-  100: 92,
-  55: 54,
-}
-
-function fitWeatherForecast(root: Gtk.Widget): void {
-  let node = root.get_first_child()
-  while (node) {
-    if (node instanceof Gtk.Label) {
-      const stock = requestedWidth(node)
-      const fitted = FORECAST_WIDTHS[stock]
-      if (fitted) node.set_size_request(fitted, -1)
-    }
-    fitWeatherForecast(node)
-    node = node.get_next_sibling()
-  }
-}
-
-// Process tables and forecast rows are built after the first data poll, and
-// can be rebuilt when their lists change. Keep one low-frequency pass over the
-// mounted widgets so new 399px rows cannot push the surface past 399px again.
-const columnRoots = new Set<Gtk.Widget>()
-const weatherRoots = new Set<Gtk.Widget>()
-let widthWatchStarted = false
-
-function watchColumnWidths(root: Gtk.Widget, isWeather: boolean): void {
-  columnRoots.add(root)
-  if (isWeather) weatherRoots.add(root)
-  if (widthWatchStarted) return
-  widthWatchStarted = true
-  interval(2000, () => {
-    for (const node of columnRoots) fitColumnWidths(node)
-    for (const node of weatherRoots) fitWeatherForecast(node)
-  })
-}
-
-// Weather.tsx sets both wrap and ellipsize on its city and condition labels.
-// GTK ignores ellipsize while wrap is on, which lets long text grow the row and
-// reintroduce the width/height overflow this layout is meant to bound. Clear
-// wrap only for that widget, so the declared ellipsize takes effect.
-function normalizeWeatherLabels(root: Gtk.Widget): void {
-  let node: Gtk.Widget | null = root.get_first_child()
-  while (node) {
-    if (node instanceof Gtk.Label) {
-      const label = node as any
-      const wrap = typeof label.get_wrap === "function" ? label.get_wrap() : false
-      const ellipsize = typeof label.get_ellipsize === "function" ? label.get_ellipsize() : 0
-      if (wrap && ellipsize !== Pango.EllipsizeMode.NONE) node.set_wrap(false)
-    }
-    normalizeWeatherLabels(node)
     node = node.get_next_sibling()
   }
 }
@@ -169,11 +111,6 @@ function Reveal({ index, name, child }: { index: number; name: string; child: Gt
   revealer.set_child(child)
 
   fitColumnWidths(child)
-  if (name === "WeatherBox") {
-    normalizeWeatherLabels(child)
-    fitWeatherForecast(child)
-  }
-  watchColumnWidths(child, name === "WeatherBox")
 
   const [slotReady, setSlotReady] = createState(false)
   // Widgets without a readiness signal only need their stagger slot. Widgets
@@ -207,9 +144,9 @@ function Column({ names, name, anchor, className, marginRight }: {
   const maxContentHeight = usableColumnHeight()
   const compact = maxContentHeight < COMPACT_BELOW
 
-  // Horizontal EXTERNAL caps the scroller's minimum at 399px without drawing a
-  // bar. NEVER would let a later 399px row widen the layer surface again;
-  // EXTERNAL clips the last 2px instead.
+  // External scrollbars never allocate space, so a scrollbar appearing cannot
+  // steal 2px from the content. maxContentWidth plus propagateNaturalWidth
+  // keeps the surface at 399px even if a child asks for more.
   return (
     <window visible name={name} class={compact ? `${className} Compact` : className}
       anchor={anchor} marginRight={marginRight} widthRequest={COLUMN_WIDTH}
@@ -219,8 +156,10 @@ function Column({ names, name, anchor, className, marginRight }: {
         class="column-scroll"
         widthRequest={COLUMN_WIDTH}
         hscrollbarPolicy={Gtk.PolicyType.EXTERNAL}
-        vscrollbarPolicy={Gtk.PolicyType.AUTOMATIC}
+        vscrollbarPolicy={Gtk.PolicyType.EXTERNAL}
         propagateNaturalHeight
+        propagateNaturalWidth={false}
+        maxContentWidth={COLUMN_CONTENT_WIDTH}
         maxContentHeight={maxContentHeight}>
         <box class="column-body" orientation={Gtk.Orientation.VERTICAL}
           spacing={compact ? 0 : 2}>
