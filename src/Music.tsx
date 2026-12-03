@@ -256,6 +256,7 @@ export function MusicBox() {
                   heightRequest={outerSize}
                   halign={Gtk.Align.START}
                   valign={Gtk.Align.CENTER}
+                  overflow={Gtk.Overflow.HIDDEN}
                 >
                   {/* Same <image> widget + pixelSize in both branches: cached
                       art when available, pre-blurred SVG tile otherwise. */}
