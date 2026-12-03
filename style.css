@@ -103,11 +103,7 @@ label.weekday {
   font-size: 38pt;
   font-weight: normal;
   color: #FFFFFF;
-  line-height: 0.7;
-}
-
-overlay.system-head {
-  min-height: 55px;
+  line-height: 0.8;
 }
 
 @keyframes widget-enter {
@@ -124,11 +120,13 @@ label.clock-large {
   font-weight: bold;
   color: #FFFFFF;
   margin-top: -5px;
+  line-height: 0.8;
 }
 
 label.date-large {
   font-size: 15pt;
   color: #EAEAEA;
+  line-height: 0.8;
 }
 
 box.cpu-gauge {
@@ -290,10 +288,6 @@ window.Compact label.section-header {
 
 window.Compact label.weekday {
   font-size: 30pt;
-}
-
-window.Compact overlay.system-head {
-  min-height: 45px;
 }
 
 window.Compact label.clock-large {
