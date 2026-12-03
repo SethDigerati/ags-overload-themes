@@ -54,13 +54,13 @@ export function SystemBox() {
     <box orientation={Gtk.Orientation.VERTICAL} widthRequest={399}>
       <label wrap xalign={0} class="section-header" label="SYSTEM" />
       <box class="hr-line" />
-      <box>
-        <label ellipsize={3} maxWidthChars={7} wrap class="weekday" label={weekday} xalign={0} hexpand />
-        <box orientation={Gtk.Orientation.VERTICAL}>
-          <label ellipsize={3} maxWidthChars={12} wrap class="date-large" label={dateStr} xalign={1} valign={Gtk.Align.START} />
-          <label wrap ellipsize={3} maxWidthChars={8} class="clock-large" label={timeStr} xalign={1} valign={Gtk.Align.END} />
+      <overlay class="system-head">
+        <label class="weekday" label={weekday} xalign={0} hexpand />
+        <box $type="overlay" orientation={Gtk.Orientation.VERTICAL} halign={Gtk.Align.END} valign={Gtk.Align.START}>
+          <label class="date-large" label={dateStr} xalign={1} />
+          <label class="clock-large" label={timeStr} xalign={1} />
         </box>
-      </box>
+      </overlay>
       <box>
         <label ellipsize={3} maxWidthChars={30} wrap class="gray1" label={createComputed(() => present(kernel()) || "—")} xalign={0} hexpand />
         <label ellipsize={3} maxWidthChars={30} wrap class="gray1" label={createComputed(() => present(uptime()) || "—")} xalign={1} />
