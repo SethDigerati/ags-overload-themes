@@ -319,10 +319,9 @@ export function MusicBox() {
                       <label ellipsize={3} maxWidthChars={28} class="gray3" label={`${item.artistPlaycount} plays`} xalign={0} />
                     </box>
                   ) : null}
-                  {/* Every row that has a time shows it; the now-playing row
-                      uses the provider's inserted_at ("Playing since") rather
-                      than being hidden. */}
-                  {MUSIC_OPTIONS.show.has("played") && (item.listenedAt || item.nowPlaying) ? (
+                  {/* Keep the time on the now-playing row and the first recent
+                      row; the two oldest visible rows stay compact. */}
+                  {MUSIC_OPTIONS.show.has("played") && idx.peek() < 2 && (item.listenedAt || item.nowPlaying) ? (
                     <box>
                       <label
                         class="accent"
