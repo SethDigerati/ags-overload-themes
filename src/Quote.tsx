@@ -5,7 +5,7 @@ import { fetch } from "ags/fetch"
 import Gio from "gi://Gio?version=2.0"
 import GLib from "gi://GLib?version=2.0"
 import { readFile, writeFile } from "./util"
-import { env, intervals } from "../config"
+import { colors, env, intervals } from "../config"
 const API_KEY = env.ZENQUOTES_API_KEY || ""
 
 // ZenQuotes keys are a path segment: /api/today/<key>. `?token=` is not part
@@ -227,13 +227,13 @@ async function resolveAuthorImage(author: string, remoteUrl?: string): Promise<s
     } catch { /* fall through to the initials avatar */ }
   }
 
-  // 2. Fallback to UI-Avatars with theme gold (#FFE020) on dark (#1a1a1a).
+  // 2. Fallback to UI-Avatars with the theme accent on dark (#1a1a1a).
   // `ags/fetch` decodes %XX before the request, so keep the name ASCII and
   // use "+" for spaces instead of percent-escaping it (the API accepts both).
   try {
     const safeName = author.normalize("NFKD").replace(/[^\x20-\x7E]/g, "")
       .trim().replace(/\s+/g, "+") || "Author"
-    const avatarUrl = `https://ui-avatars.com/api/?name=${safeName}&size=80&background=1a1a1a&color=FFE020`
+    const avatarUrl = `https://ui-avatars.com/api/?name=${safeName}&size=80&background=1a1a1a&color=${colors.yellow.slice(1)}`
     const res = await getBytes(avatarUrl)
     if (res.ok) {
       const path = adopt(res.bytes)
