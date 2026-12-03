@@ -883,7 +883,7 @@ function fastUpdateA() {
     setCorePercs(cores)
     const bars = cores.map((c, idx) => ({
       idx, h: Math.max(1, Math.round((c / 100) * 20)),
-      cls: c >= 85 ? "cpu-yellow" : "cpu-white",
+      cls: "cpu-yellow",
     }))
     setCoreBars(bars)
     const rows: typeof bars[] = []
