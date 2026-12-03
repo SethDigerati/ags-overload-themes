@@ -121,16 +121,8 @@ box.cpu-gauge {
   background: transparent;
 }
 
-box.cpu-white {
-  background: linear-gradient(to bottom, #FFFFFF, transparent);
-}
-
 box.cpu-yellow {
-  background: linear-gradient(to bottom, #E3C30D, transparent);
-}
-
-box.cpu-red {
-  background: #FF0000;
+  background: linear-gradient(to bottom, @accent, transparent);
 }
 
 /* Unified cover frame: 2px breathing room, borderless and fully transparent.
