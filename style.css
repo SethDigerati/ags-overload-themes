@@ -103,6 +103,11 @@ label.weekday {
   font-size: 38pt;
   font-weight: normal;
   color: #FFFFFF;
+  line-height: 0.7;
+}
+
+overlay.system-head {
+  min-height: 55px;
 }
 
 label.clock-large {
@@ -276,6 +281,10 @@ window.Compact label.section-header {
 
 window.Compact label.weekday {
   font-size: 30pt;
+}
+
+window.Compact overlay.system-head {
+  min-height: 45px;
 }
 
 window.Compact label.clock-large {
