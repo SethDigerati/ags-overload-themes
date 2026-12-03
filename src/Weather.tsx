@@ -1173,24 +1173,24 @@ export function WeatherBox() {
         <label wrap xalign={0} class="section-header" label="5-DAY FORECAST" />
         <box class="hr-line" />
         <box class="forecast-header">
-          <label class="accent" label="Day" widthRequest={50} xalign={0} />
-          <label class="accent weather-col" label="Weather" widthRequest={100} xalign={0} />
-          <label class="accent temp-col" label="Temp" widthRequest={55} xalign={0} />
-          <label class="accent hmd-col" label="Hmd" widthRequest={50} xalign={0} />
-          <label class="accent wind-col" label="Wind" widthRequest={55} xalign={0} />
-          <label class="accent prec-col" label="Prec" widthRequest={55} xalign={0} />
+          <label class="accent" label="Day" widthRequest={48} xalign={0} />
+          <label class="accent weather-col" label="Weather" widthRequest={92} xalign={0} />
+          <label class="accent temp-col" label="Temp" widthRequest={54} xalign={0} />
+          <label class="accent hmd-col" label="Hmd" widthRequest={48} xalign={0} />
+          <label class="accent wind-col" label="Wind" widthRequest={54} xalign={0} />
+          <label class="accent prec-col" label="Prec" widthRequest={54} xalign={0} />
           <label class="accent" label="Rain%" xalign={1} hexpand />
         </box>
         <box class="hr-line" />
         <For each={forecast}>
           {(item) => (
             <box>
-              <label ellipsize={3} maxWidthChars={5} label={item.day} widthRequest={50} xalign={0} />
-              <label class="gray2 weather-col" ellipsize={3} maxWidthChars={15} label={item.desc} widthRequest={100} xalign={0} />
-              <label ellipsize={3} maxWidthChars={8} class="temp-col" label={rangeFor(item.tempMin, item.tempMax) ?? "—"} widthRequest={55} xalign={0} />
-              <label ellipsize={3} maxWidthChars={5} class="hmd-col" label={item.humidity === null ? "—" : `${item.humidity}%`} widthRequest={50} xalign={0} />
-              <label ellipsize={3} maxWidthChars={8} class="wind-col" label={item.wind === null ? "—" : `${item.wind.toFixed(1)}${U.wind}`} widthRequest={55} xalign={0} />
-              <label ellipsize={3} maxWidthChars={6} class="prec-col" label={`${item.precip.toFixed(1)}mm`} widthRequest={55} xalign={0} />
+              <label ellipsize={3} maxWidthChars={5} label={item.day} widthRequest={48} xalign={0} />
+              <label class="gray2 weather-col" ellipsize={3} maxWidthChars={15} label={item.desc} widthRequest={92} xalign={0} />
+              <label ellipsize={3} maxWidthChars={8} class="temp-col" label={rangeFor(item.tempMin, item.tempMax) ?? "—"} widthRequest={54} xalign={0} />
+              <label ellipsize={3} maxWidthChars={5} class="hmd-col" label={item.humidity === null ? "—" : `${item.humidity}%`} widthRequest={48} xalign={0} />
+              <label ellipsize={3} maxWidthChars={8} class="wind-col" label={item.wind === null ? "—" : `${item.wind.toFixed(1)}${U.wind}`} widthRequest={54} xalign={0} />
+              <label ellipsize={3} maxWidthChars={6} class="prec-col" label={`${item.precip.toFixed(1)}mm`} widthRequest={54} xalign={0} />
               <label ellipsize={3} maxWidthChars={5} label={item.pop === null ? "—" : `${item.pop}%`} xalign={1} hexpand />
             </box>
           )}

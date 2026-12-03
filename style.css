@@ -34,8 +34,8 @@ box.column-body {
   padding-left: 0;
 }
 
-/* Overlay scrollbar: thin gold thumb, no trough. Automatic policy means it
-   only appears when a column actually exceeds the screen-fit height. */
+/* Overlay scrollbar: thin accent thumb, no trough. Both policies are EXTERNAL
+   so the scrollbar never steals 2px from the column content. */
 scrolledwindow.column-scroll scrollbar {
   min-width: 2px;
   padding: 0;
@@ -169,10 +169,8 @@ box.cpu-yellow {
   opacity: 0;
 }
 
-/* Weather.tsx declares wrap and ellipsize together on the city and condition
-   labels; GTK ignores ellipsize while wrap is on. ColumnWindows.tsx clears
-   wrap on those labels at mount, so the CSS widths below actually truncate
-   instead of growing the row. Do not reintroduce a wrapping rule here. */
+/* Weather labels use ellipsize without wrap so long names truncate instead of
+   growing the row. The column scroller caps the surface at 399px regardless. */
 label.weather-desc {
   color: #FFFFFF;
   font-size: 15pt;
@@ -233,9 +231,8 @@ box.forecast-header {
 /* Forecast width budget. The stock cells are
      50 + 100 + 55 + 50 + 55 + 55 = 365px
    plus the Rain% label (41px at 10.5pt Iosevka), which is why the row needed
-   ~406px and dragged the left layer surface from 399px to 402px. GTK ignores
-   negative margins when measuring, so ColumnWindows.tsx trims the cells to
-   48 + 92 + 54 + 48 + 54 + 54 = 350px. These margins only tune the visual
+   ~406px and dragged the left layer surface from 399px to 402px. The forecast
+   cells are sized to 48 + 92 + 54 + 48 + 54 + 54 = 350px. These margins only tune the visual
    gaps; they must sum to <= 3px or they add to the minimum. They sum to 0:
      Weather -13, Temp +2, Hmd +8, Wind -3, Prec +6
    leaving 350 + 0 + 41 = 391px of text, and Rain% hexpands to the 397px
