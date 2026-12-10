@@ -1,7 +1,7 @@
 import { Gtk } from "ags/gtk4"
 import { createEffect } from "ags"
 import Cairo from "gi://cairo"
-import { accentRgb } from "./theme"
+import { accentRgb, orangeRgb } from "./theme"
 
 export function Levelbar({ value }: { value: () => number }) {
   const area = new Gtk.DrawingArea()
@@ -24,7 +24,7 @@ export function Levelbar({ value }: { value: () => number }) {
       cr.moveTo(fillW, 0)
       cr.lineTo(fillW, h)
       cr.setLineWidth(1.5)
-      cr.setSourceRGBA(1, 1, 1, 1)
+      cr.setSourceRGBA(orangeRgb[0], orangeRgb[1], orangeRgb[2], 1)
       cr.stroke()
     }
   })

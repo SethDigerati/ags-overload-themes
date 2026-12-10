@@ -1,7 +1,7 @@
 import { Gtk } from "ags/gtk4"
 import { createEffect } from "ags"
 import Cairo from "gi://cairo"
-import { accentRgb } from "./theme"
+import { accentRgb, orangeRgb } from "./theme"
 
 // Values are 0-100 percentages, so anything under half a point is invisible.
 const EPSILON = 0.5
@@ -63,12 +63,12 @@ export function Graph({ data, width, height, reversed, className }: { data: () =
     cr.fill()
     // Drop the pattern reference from the context before it is reused for
     // the stroke, so nothing holds it past this call.
-    cr.setSourceRGBA(1, 1, 1, 0)
+    cr.setSourceRGBA(orangeRgb[0], orangeRgb[1], orangeRgb[2], 0)
 
     cr.moveTo(0, ys[0])
     for (let i = 1; i < n; i++) cr.lineTo(i * step, ys[i])
     cr.setLineWidth(1.5)
-    cr.setSourceRGBA(1, 1, 1, 0.5)
+    cr.setSourceRGBA(orangeRgb[0], orangeRgb[1], orangeRgb[2], 1)
     cr.stroke()
   })
 

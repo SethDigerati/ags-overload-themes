@@ -15,3 +15,4 @@ export function hexToRgb(hex: string): [number, number, number] {
 }
 
 export const accentRgb = hexToRgb(colors.yellow)
+export const orangeRgb = hexToRgb(colors.orange)
