@@ -125,7 +125,7 @@ function formatLsblk(out: string): string {
     } else if (type === "part") {
       let mnt = parts[3] || ""
       if (mnt.length > 20) mnt = `${mnt.slice(0, 17)}...`
-      let n = `  └--${name}`
+      let n = `  └─${name}`
       n += dashes(17 - n.length)
       const l = `${n}(${size})`
       lines.push(mnt ? `${l}${dashes(27 - l.length)}--${mnt}` : l)
