@@ -330,9 +330,9 @@ export function MusicBox() {
                       <label ellipsize={3} maxWidthChars={28} class="gray3" label={`${item.artistPlaycount} plays`} xalign={0} />
                     </box>
                   ) : null}
-                  {/* Keep the time on the now-playing row and the first recent
-                      row; the two oldest visible rows stay compact. */}
-                  {MUSIC_OPTIONS.show.has("played") && idx.peek() < 2 && (item.listenedAt || item.nowPlaying) ? (
+                  {/* Only the top row carries a time line; the two older
+                      visible rows stay compact. */}
+                  {MUSIC_OPTIONS.show.has("played") && idx.peek() === 0 && (item.listenedAt || item.nowPlaying) ? (
                     <box>
                       <label
                         class="accent"
