@@ -25,6 +25,8 @@ type FeedStatus = {
   playsUnavailable?: boolean
   /** Last.fm enrichment is enabled but its capability probe failed. */
   enrichmentDown?: boolean
+  /** Provider says playing, but the row metadata has not arrived yet. */
+  pending?: boolean
 }
 
 const [tracks, setTracks] = createState<Track[]>([])
@@ -94,13 +96,12 @@ function statusLabel(status: FeedStatus, now: number): string {
     case "no-source":
       return "No music source"
     case "error":
-      return `⚠ ${status.detail ?? "Unavailable"}${stamp}`
+      return `⚠ ${status.detail ?? "Unavailable"}${stamp}${extra}`
     case "playing":
-      return `▶ Playing${stamp}${extra}`
+      return status.pending ? "▶ Playing · metadata pending" : "▶ Playing"
     case "paused":
-      return `⏸ Not playing${stamp}${extra}`
     case "idle":
-      return `— No current play${stamp}${extra}`
+      return "⏸ Paused"
   }
 }
 
@@ -125,6 +126,7 @@ async function fetchMusic(): Promise<void> {
       feed.tracks,
       feed.playback ?? "unknown",
       feed.nowPlayingSince,
+      feed.nowPlayingPending ?? false,
     )
 
     const wantsPlays =
@@ -161,7 +163,13 @@ async function fetchMusic(): Promise<void> {
         : feed.playback === "paused"
           ? "paused"
           : "idle"
-    publish({ kind, lastUpdated: _lastUpdated, playsUnavailable, enrichmentDown })
+    publish({
+      kind,
+      lastUpdated: _lastUpdated,
+      playsUnavailable,
+      enrichmentDown,
+      pending: feed.nowPlayingPending ?? false,
+    })
   } catch (e) {
     if (runId !== _runId) return
     console.error(`music[${active.id}] fetch:`, e)
@@ -211,7 +219,10 @@ async function startMusic(): Promise<void> {
     return
   }
   provider = resolved
-  interval(intervals.music, poll)
+  // ListenBrainz exposes an authoritative playing-now endpoint, so poll it
+  // faster than the general music interval. Last.fm has no equivalent and
+  // stays on the slower cadence.
+  interval(resolved.id === "listenbrainz" ? 15_000 : intervals.music, poll)
   poll()
 }
 
