@@ -16,6 +16,7 @@ export type Track = {
   /** This row is the live now-playing item, not a finished scrobble. */
   nowPlaying?: boolean
   recordingMbid?: string
+  recordingMsid?: string
   source?: SourceId
   image: string
 }
@@ -25,6 +26,8 @@ export type ProviderFeed = {
   tracks: Track[]
   playback?: PlaybackState
   nowPlayingSince?: number
+  /** The provider says something is playing but the row metadata is missing. */
+  nowPlayingPending?: boolean
 }
 
 export interface MusicProvider {
@@ -112,6 +115,40 @@ export function playKey(track: Pick<Track, "artist" | "track">): string {
   return `${norm(track.artist)}|${norm(track.track)}`
 }
 
+// Identity only: no timestamp window. This is what tells a now-playing row
+// apart from a scrobble of the same recording versus a replay of an old one.
+export function sameRecording(a: Track, b: Track): boolean {
+  if (a.recordingMsid && b.recordingMsid && a.recordingMsid === b.recordingMsid) return true
+  if (a.recordingMbid && b.recordingMbid && a.recordingMbid === b.recordingMbid) return true
+  return playKey(a) === playKey(b)
+}
+
+export type NowPlayingResolution = {
+  nowPlaying: Track | null
+  scrobbled: boolean
+}
+
+// ListenBrainz can keep `playing_now: true` for a moment after a scrobble.
+// Only clear the live row when a recent scrobble of the same recording was
+// listened to at/after the local first-seen time. An older matching scrobble
+// is a replay and must not erase the live row.
+export function resolveNowPlaying(
+  nowPlaying: Track | null,
+  recent: Track[],
+  firstSeen?: number,
+  toleranceSec = 30,
+): NowPlayingResolution {
+  if (!nowPlaying || firstSeen == null) return { nowPlaying, scrobbled: false }
+  for (const track of recent) {
+    if (!sameRecording(nowPlaying, track)) continue
+    if (track.listenedAt == null) continue
+    if (track.listenedAt + toleranceSec >= firstSeen) {
+      return { nowPlaying: null, scrobbled: true }
+    }
+  }
+  return { nowPlaying, scrobbled: false }
+}
+
 // Two entries are the same play when they identify the same recording (or the
 // same normalized artist/track) and fall inside the dedupe window. A missing
 // timestamp on either side counts as the same play so a now-playing row still
@@ -119,11 +156,7 @@ export function playKey(track: Pick<Track, "artist" | "track">): string {
 export const DEDUPE_WINDOW_SEC = 180
 
 export function samePlay(a: Track, b: Track): boolean {
-  const mbidMatch = Boolean(
-    a.recordingMbid && b.recordingMbid && a.recordingMbid === b.recordingMbid,
-  )
-  const keyMatch = playKey(a) === playKey(b)
-  if (!mbidMatch && !keyMatch) return false
+  if (!sameRecording(a, b)) return false
   if (a.listenedAt != null && b.listenedAt != null) {
     return Math.abs(a.listenedAt - b.listenedAt) <= DEDUPE_WINDOW_SEC
   }
@@ -156,6 +189,7 @@ export function feedSignature(
   tracks: Track[],
   playback: PlaybackState = "unknown",
   nowPlayingSince?: number,
+  nowPlayingPending = false,
 ): string {
   const fields = (t: Track) => [
     t.artist,
@@ -166,6 +200,7 @@ export function feedSignature(
     t.playcount ?? "",
     t.artistPlaycount ?? "",
     t.recordingMbid ?? "",
+    t.recordingMsid ?? "",
     t.source ?? "",
     t.listenedAt ?? 0,
     t.startedAt ?? 0,
@@ -176,5 +211,6 @@ export function feedSignature(
     tracks: tracks.map(fields),
     playback,
     nowPlayingSince: nowPlayingSince ?? 0,
+    nowPlayingPending,
   })
 }
