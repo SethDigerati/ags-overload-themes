@@ -6,6 +6,8 @@ import {
   assembleFeed,
   cleanName,
   formatDurationMs,
+  resolveNowPlaying,
+  sameRecording,
   type MusicProvider,
   type ProviderFeed,
   type Track,
@@ -20,8 +22,8 @@ const USER_AGENT =
   "ags-overload-themes/1.0 (https://github.com/SethDigerati/ags-overload-themes)"
 
 const REQUEST_DELAY_MS = 1000
-const STALE_PAD_MS = 2 * 60 * 1000
-const STALE_MAX_MS = 2 * 60 * 60 * 1000
+const NOW_RETRY_DELAY_MS = 2000
+const NOW_GRACE_MS = 2 * 60 * 1000
 
 type ListenBrainzMetadata = {
   artist_name?: string
@@ -87,6 +89,7 @@ function toTrack(listen: ListenBrainzListen): Track | null {
     duration: duration ? formatDurationMs(duration) : undefined,
     listenedAt: Number.isFinite(listen.listened_at) ? listen.listened_at : undefined,
     recordingMbid,
+    recordingMsid: listen.recording_msid || undefined,
     source: "listenbrainz",
   }
 }
@@ -104,32 +107,25 @@ async function loadArtwork(track: Track, listen: ListenBrainzListen): Promise<vo
   })
 }
 
-// `playing-now` has no listened_at, so its inserted_at is the only freshness
-// signal. Long tracks get their duration plus slack; nothing survives 30 min.
-function isFreshNow(
-  listen: ListenBrainzListen,
-  nowSeconds: number,
-  recent: ListenBrainzListen[],
-): "fresh" | "stale" | "unknown" {
-  const inserted = Number(listen.inserted_at)
-  if (!Number.isFinite(inserted) || inserted <= 0) return "unknown"
+// Last confirmed now-playing row. ListenBrainz sometimes reports
+// `playing_now: true` with no metadata (or an empty listens array), so keep
+// the last good row briefly instead of flashing Paused.
+let cachedListen: ListenBrainzListen | null = null
+let cachedTrack: Track | null = null
+let cachedFirstSeen = 0
+let cachedLastConfirmed = 0
 
-  const maxAgeMs = Math.min((durationMs(listen) ?? 10 * 60 * 1000) + STALE_PAD_MS, STALE_MAX_MS)
-  if ((nowSeconds - inserted) * 1000 > maxAgeMs) return "stale"
+function clearNowCache(): void {
+  cachedListen = null
+  cachedTrack = null
+  cachedFirstSeen = 0
+  cachedLastConfirmed = 0
+}
 
-  // If the same recording was already scrobbled after this entry was inserted,
-  // the client stopped reporting and the "playing now" row is stale.
-  const msid = listen.recording_msid
-  if (msid) {
-    const newer = recent.some(
-      (entry) =>
-        entry.recording_msid === msid &&
-        Number(entry.listened_at) > Number(listen.inserted_at),
-    )
-    if (newer) return "stale"
-  }
-
-  return "fresh"
+function usableCachedNow(nowSeconds: number): { track: Track; listen: ListenBrainzListen } | null {
+  if (!cachedTrack || !cachedListen) return null
+  if (nowSeconds * 1000 - cachedLastConfirmed * 1000 > NOW_GRACE_MS) return null
+  return { track: cachedTrack, listen: cachedListen }
 }
 
 function requestHeaders(): Record<string, string> {
@@ -140,24 +136,28 @@ function requestHeaders(): Record<string, string> {
 
 type NowPlayingResult =
   | { status: "playing"; listen: ListenBrainzListen }
+  | { status: "playing-no-metadata" }
   | { status: "paused" }
-  | { status: "unknown" }
+  | { status: "error"; detail: string }
 
 async function fetchNow(): Promise<NowPlayingResult> {
   const url = `${BASE}/1/user/${encodeURIComponent(USERNAME)}/playing-now`
   try {
     const res = await httpGetJson<PlayingNowResponse>(url, requestHeaders())
     if (!res.ok) {
-      console.error(
-        `music[listenbrainz] playing-now unavailable (${res.error ?? `HTTP ${res.status}`})`,
-      )
-      return { status: "unknown" }
+      const detail = `playing-now unavailable (${res.error ?? `HTTP ${res.status}`})`
+      console.error(`music[listenbrainz] ${detail}`)
+      return { status: "error", detail }
     }
-    const listen = res.data?.payload?.listens?.[0]
-    return listen ? { status: "playing", listen } : { status: "paused" }
+    const payload = res.data?.payload
+    const listen = payload?.listens?.[0]
+    if (listen) return { status: "playing", listen }
+    // `playing_now` is authoritative even when metadata has not arrived yet.
+    if (payload?.playing_now === true) return { status: "playing-no-metadata" }
+    return { status: "paused" }
   } catch (e) {
     console.error("music[listenbrainz] playing-now:", e)
-    return { status: "unknown" }
+    return { status: "error", detail: "playing-now request failed" }
   }
 }
 
@@ -180,41 +180,22 @@ function delay(ms: number): Promise<void> {
 }
 
 async function fetchFeed(): Promise<ProviderFeed> {
+  const nowSeconds = Math.floor(Date.now() / 1000)
+  let nowResult = await fetchNow()
+  if (nowResult.status === "error") throw new Error(nowResult.detail)
+
+  // A `playing_now: true` payload can arrive before its metadata. One short
+  // retry usually catches the populated response without waiting a full poll.
+  if (nowResult.status === "playing-no-metadata") {
+    await delay(NOW_RETRY_DELAY_MS)
+    const retry = await fetchNow()
+    if (retry.status !== "error") nowResult = retry
+  }
+
   // The two endpoints answer different questions; serialize them to stay
   // inside ListenBrainz's documented one-request-per-second guidance.
-  const nowResult = await fetchNow()
   await delay(REQUEST_DELAY_MS)
   const recent = await fetchRecent()
-
-  let nowPlaying: Track | null = null
-  let nowPlayingListen: ListenBrainzListen | null = null
-  let playback: ProviderFeed["playback"] = "unknown"
-  let nowPlayingSince: number | undefined
-
-  if (nowResult.status === "playing") {
-    const freshness = isFreshNow(
-      nowResult.listen,
-      Math.floor(Date.now() / 1000),
-      recent,
-    )
-    if (freshness === "fresh") {
-      nowPlaying = toTrack(nowResult.listen)
-      if (nowPlaying) {
-        nowPlayingListen = nowResult.listen
-        nowPlaying.nowPlaying = true
-        const inserted = Number(nowResult.listen.inserted_at)
-        if (Number.isFinite(inserted) && inserted > 0) {
-          nowPlaying.startedAt = inserted
-          nowPlayingSince = inserted
-        }
-        playback = "playing"
-      }
-    } else if (freshness === "stale") {
-      playback = "paused"
-    }
-  } else if (nowResult.status === "paused") {
-    playback = "paused"
-  }
 
   const listensByTrack = new Map<Track, ListenBrainzListen>()
   const recentTracks: Track[] = []
@@ -224,19 +205,103 @@ async function fetchFeed(): Promise<ProviderFeed> {
     listensByTrack.set(track, listen)
     recentTracks.push(track)
   }
-  if (nowPlaying && nowPlayingListen) listensByTrack.set(nowPlaying, nowPlayingListen)
 
+  let nowPlaying: Track | null = null
+  let nowPlayingListen: ListenBrainzListen | null = null
+  let playback: ProviderFeed["playback"] = "unknown"
+  let nowPlayingSince: number | undefined
+  let nowPlayingPending = false
+
+  if (nowResult.status === "paused") {
+    clearNowCache()
+    playback = "paused"
+  } else if (nowResult.status === "playing-no-metadata") {
+    playback = "playing"
+    nowPlayingPending = true
+    const cached = usableCachedNow(nowSeconds)
+    if (cached) {
+      nowPlaying = cached.track
+      nowPlayingListen = cached.listen
+    } else {
+      clearNowCache()
+    }
+  } else if (nowResult.status === "playing") {
+    playback = "playing"
+    const track = toTrack(nowResult.listen)
+    if (!track) {
+      nowPlayingPending = true
+      const cached = usableCachedNow(nowSeconds)
+      if (cached) {
+        nowPlaying = cached.track
+        nowPlayingListen = cached.listen
+      } else {
+        clearNowCache()
+      }
+    } else {
+      track.listenedAt = undefined
+      const inserted = Number(nowResult.listen.inserted_at)
+      const insertedAt =
+        Number.isFinite(inserted) && inserted > 0 && inserted <= nowSeconds
+          ? inserted
+          : nowSeconds
+      const continued =
+        cachedTrack != null &&
+        sameRecording(cachedTrack, track) &&
+        nowSeconds * 1000 - cachedLastConfirmed * 1000 <= NOW_GRACE_MS
+      if (!continued) cachedFirstSeen = insertedAt
+      cachedTrack = track
+      cachedListen = nowResult.listen
+      cachedLastConfirmed = nowSeconds
+      if (!cachedFirstSeen) cachedFirstSeen = nowSeconds
+
+      track.nowPlaying = true
+      const started = insertedAt
+      track.startedAt = started
+      nowPlayingSince = started
+      nowPlaying = track
+      nowPlayingListen = nowResult.listen
+    }
+  }
+
+  // A scrobble of the live recording supersedes it; an older matching scrobble
+  // is a replay and must not clear the live row.
+  if (nowPlaying) {
+    const resolution = resolveNowPlaying(nowPlaying, recentTracks, cachedFirstSeen)
+    if (resolution.scrobbled) {
+      nowPlaying = null
+      nowPlayingListen = null
+      nowPlayingSince = undefined
+      nowPlayingPending = false
+      playback = "paused"
+      clearNowCache()
+    }
+  }
+
+  // The playing-now payload often omits album/duration even though a scrobble
+  // of the same recording carries them. Fill only the missing display fields
+  // from a matching recent listen; identity and timestamps stay untouched.
+  if (nowPlaying) {
+    const donor = recentTracks.find((track) => sameRecording(nowPlaying!, track))
+    if (donor) {
+      if (!nowPlaying.album && donor.album) nowPlaying.album = donor.album
+      if (!nowPlaying.duration && donor.duration) nowPlaying.duration = donor.duration
+    }
+  }
+
+  if (nowPlaying && nowPlayingListen) listensByTrack.set(nowPlaying, nowPlayingListen)
   const display = assembleFeed(nowPlaying, recentTracks)
 
-  // Artwork only for rows that survived MAX_TRACKS.
+  // Artwork only for rows that survived MAX_TRACKS. A cached now-playing row
+  // keeps its already-resolved cover.
   await Promise.all(
     display.map(async (track) => {
+      if (track.image) return
       const listen = listensByTrack.get(track)
       if (listen) await loadArtwork(track, listen)
     }),
   )
 
-  return { nowPlaying, tracks: display, playback, nowPlayingSince }
+  return { nowPlaying, tracks: display, playback, nowPlayingSince, nowPlayingPending }
 }
 
 export const listenbrainz: MusicProvider = {
