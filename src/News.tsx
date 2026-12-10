@@ -261,12 +261,12 @@ export function NewsBox() {
     <box orientation={Gtk.Orientation.VERTICAL} widthRequest={399}>
       <label wrap xalign={0} class="section-header" label="NEWS" />
       <box class="hr-line" />
-      <label wrap ellipsize={3} maxWidthChars={30} class="gray3" label={`SOURCE : ${API_SOURCE}`} xalign={0} />
+      <label wrap ellipsize={3} maxWidthChars={30} class="white" label={`SOURCE : ${API_SOURCE}`} xalign={0} />
       <label
         wrap
         ellipsize={3}
         maxWidthChars={40}
-        class="gray3"
+        class="white"
         xalign={0}
         visible={createComputed(() => statusText() !== "")}
         label={createComputed(() => statusText())}
@@ -279,13 +279,13 @@ export function NewsBox() {
                 {item.source || item.time ? (
                   <box>
                     {item.source ? (
-                      <label xalign={0} maxWidthChars={50} useMarkup class="gray1" label={`<b>[${esc(item.source)}]</b>`} />
+                      <label xalign={0} maxWidthChars={50} useMarkup class="white" label={`<b>[${esc(item.source)}]</b>`} />
                     ) : null}
                     <box hexpand valign={Gtk.Align.CENTER} class="hr-inline" />
-                    {item.time ? <label ellipsize={3} maxWidthChars={8} class="gray3" label={`[${item.time}]`} /> : null}
+                    {item.time ? <label ellipsize={3} maxWidthChars={8} class="white" label={`[${item.time}]`} /> : null}
                   </box>
                 ) : null}
-                <label wrap maxWidthChars={50} class="gray1" xalign={0} label={item.title} />
+                <label wrap maxWidthChars={50} class="white" xalign={0} label={item.title} />
               </box>
         }
       </For>

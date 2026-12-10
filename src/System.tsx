@@ -62,12 +62,12 @@ export function SystemBox() {
         </box>
       </overlay>
       <box>
-        <label ellipsize={3} maxWidthChars={30} wrap class="gray1" label={createComputed(() => present(kernel()) || "—")} xalign={0} hexpand />
-        <label ellipsize={3} maxWidthChars={30} wrap class="gray1" label={createComputed(() => present(uptime()) || "—")} xalign={1} />
+        <label ellipsize={3} maxWidthChars={30} wrap class="white" label={createComputed(() => present(kernel()) || "—")} xalign={0} hexpand />
+        <label ellipsize={3} maxWidthChars={30} wrap class="white" label={createComputed(() => present(uptime()) || "—")} xalign={1} />
       </box>
       <label wrap xalign={0} class="section-header" label="BATTERY" visible={hasBattery} />
       <box class="hr-line" visible={hasBattery} />
-      <label ellipsize={3} maxWidthChars={50} wrap class="gray1" label={batteryText} xalign={0} visible={hasBattery} />
+      <label ellipsize={3} maxWidthChars={50} wrap class="white" label={batteryText} xalign={0} visible={hasBattery} />
     </box>
   )
 }

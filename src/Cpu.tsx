@@ -31,17 +31,17 @@ export function CpuBox() {
         return `CPU (${/°c$/i.test(t) ? t : `${t}°C`})`
       })} />
       <box class="hr-line" />
-      <label ellipsize={3} maxWidthChars={50} wrap class="gray1" label={model} xalign={0}
+      <label ellipsize={3} maxWidthChars={50} wrap class="white" label={model} xalign={0}
         visible={createComputed(() => model() !== "")} />
       <box spacing={2}>
         <label wrap ellipsize={3} maxWidthChars={6} label={createComputed(() => `${cpuPerc()}%`)} xalign={0} />
         <Levelbar value={cpuPercNorm} />
-        <label wrap ellipsize={3} maxWidthChars={20} class="gray1" label={freq} xalign={1}
+        <label wrap ellipsize={3} maxWidthChars={20} class="white" label={freq} xalign={1}
           visible={createComputed(() => freq() !== "")} />
       </box>
       {graphs.cpu && <Graph data={cpuGraphData} width={399} height={50} className="cpu-graph" />}
       <box orientation={Gtk.Orientation.VERTICAL} spacing={2}>
-        <label wrap ellipsize={3} maxWidthChars={30} class="gray2" xalign={0} label="No core data"
+        <label wrap ellipsize={3} maxWidthChars={30} class="white" xalign={0} label="No core data"
           visible={createComputed(() => coreRows().length === 0)} />
         <For each={coreRows} id={(row) => row[0]?.idx ?? -1}>{(row) => (
           <box orientation={Gtk.Orientation.HORIZONTAL} spacing={4} homogeneous={true}>
@@ -54,7 +54,7 @@ export function CpuBox() {
                       heightRequest={createComputed(() => Math.max(1, Math.round(((corePercs()[idx] ?? 0) / 100) * 20)))}
                       class="cpu-yellow" />
                   </box>
-                  <label wrap ellipsize={3} maxWidthChars={5} class="gray2" label={`CPU${idx + 1}`} xalign={0.5} />
+                  <label wrap ellipsize={3} maxWidthChars={5} class="white" label={`CPU${idx + 1}`} xalign={0.5} />
                 </box>
               )
             })}
@@ -70,14 +70,14 @@ export function CpuBox() {
       </box>
       <box class="hr-line" />
       <box orientation={Gtk.Orientation.VERTICAL} widthRequest={399}>
-        <label wrap ellipsize={3} maxWidthChars={30} class="gray2" xalign={0} label="Process data unavailable"
+        <label wrap ellipsize={3} maxWidthChars={30} class="white" xalign={0} label="Process data unavailable"
           visible={createComputed(() => topProcs().length === 0)} />
         <For each={topProcs}>{(item) => (
           <box widthRequest={399} spacing={5}>
-            <label ellipsize={3} maxWidthChars={22} wrap class="gray2" label={item.name} xalign={0} hexpand />
-            <label ellipsize={3} maxWidthChars={6} wrap class="gray2" label={item.pid} xalign={0} widthRequest={50} />
-            <label ellipsize={3} maxWidthChars={4} wrap class="gray2" label={item.threads} xalign={0} widthRequest={55} />
-            <label ellipsize={3} maxWidthChars={6} wrap class="gray2" label={createComputed(() => `${item.cpu}%`)} xalign={1} widthRequest={55} />
+            <label ellipsize={3} maxWidthChars={22} wrap class="white" label={item.name} xalign={0} hexpand />
+            <label ellipsize={3} maxWidthChars={6} wrap class="white" label={item.pid} xalign={0} widthRequest={50} />
+            <label ellipsize={3} maxWidthChars={4} wrap class="white" label={item.threads} xalign={0} widthRequest={55} />
+            <label ellipsize={3} maxWidthChars={6} wrap class="white" label={createComputed(() => `${item.cpu}%`)} xalign={1} widthRequest={55} />
           </box>
         )}</For>
       </box>

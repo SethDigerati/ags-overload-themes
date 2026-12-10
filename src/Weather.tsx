@@ -1094,7 +1094,7 @@ export function WeatherBox() {
           ellipsize={3}
           maxWidthChars={50}
           wrap
-          class="gray1"
+          class="white"
           hexpand
           xalign={0}
           label={createComputed(() => placeText(location()))}
@@ -1115,7 +1115,7 @@ export function WeatherBox() {
         <label
           ellipsize={3}
           maxWidthChars={20}
-          class="gray2 moon-name"
+          class="white moon-name"
           valign={Gtk.Align.CENTER}
           label={createComputed(() => moon().name)}
         />
@@ -1186,7 +1186,7 @@ export function WeatherBox() {
           {(item) => (
             <box>
               <label ellipsize={3} maxWidthChars={5} label={item.day} widthRequest={48} xalign={0} />
-              <label class="gray2 weather-col" ellipsize={3} maxWidthChars={15} label={item.desc} widthRequest={92} xalign={0} />
+              <label class="white weather-col" ellipsize={3} maxWidthChars={15} label={item.desc} widthRequest={92} xalign={0} />
               <label ellipsize={3} maxWidthChars={8} class="temp-col" label={rangeFor(item.tempMin, item.tempMax) ?? "—"} widthRequest={54} xalign={0} />
               <label ellipsize={3} maxWidthChars={5} class="hmd-col" label={item.humidity === null ? "—" : `${item.humidity}%`} widthRequest={48} xalign={0} />
               <label ellipsize={3} maxWidthChars={8} class="wind-col" label={item.wind === null ? "—" : `${item.wind.toFixed(1)}${U.wind}`} widthRequest={54} xalign={0} />
@@ -1196,7 +1196,7 @@ export function WeatherBox() {
           )}
         </For>
         <label
-          class="gray2"
+          class="white"
           xalign={0}
           label="Forecast unavailable"
           visible={createComputed(() => forecastStatus() === "error" && forecast().length === 0)}

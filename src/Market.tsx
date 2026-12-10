@@ -427,16 +427,16 @@ function PctCell({ val }: { val: Accessor<Pct> }) {
   const text = createComputed(() => {
     const raw = val()
     // A null from the API means "no such measurement", never a zero.
-    if (raw === null) return { arrow: "", cls: "gray3", text: "—" }
+    if (raw === null) return { arrow: "", cls: "white", text: "—" }
     const n = parseFloat(raw)
-    if (!Number.isFinite(n)) return { arrow: "", cls: "gray3", text: "—" }
+    if (!Number.isFinite(n)) return { arrow: "", cls: "white", text: "—" }
     if (n > 0) return { arrow: "▲", cls: "positive", text: `${raw}%` }
     if (n < 0) return {
       arrow: "▼",
       cls: "negative",
       text: `${raw.startsWith("-") ? raw.slice(1) : raw}%`,
     }
-    return { arrow: "─", cls: "gray2", text: "0.0%" }
+    return { arrow: "─", cls: "white", text: "0.0%" }
   })
 
   return (
@@ -453,7 +453,7 @@ function PctCell({ val }: { val: Accessor<Pct> }) {
       <label
         ellipsize={3}
         maxWidthChars={6}
-        class="gray2"
+        class="white"
         label={createComputed(() => text().text)}
         xalign={0}
       />
@@ -464,13 +464,13 @@ function PctCell({ val }: { val: Accessor<Pct> }) {
 function AssetRow({ row }: { row: Accessor<Asset> }) {
   return (
     <box widthRequest={399} spacing={ROW_SPACING}>
-      <label ellipsize={3} maxWidthChars={4} xalign={0} class="gray2"
+      <label ellipsize={3} maxWidthChars={4} xalign={0} class="white"
         label={createComputed(() => row().name)} widthRequest={ASSET_W} />
       {/* Dedicated fixed-width "$" column, then left-aligned digits directly
           against it. */}
       <box widthRequest={PRICE_W} spacing={0}>
         <label class="price-dash" label="$" widthRequest={DASH_W} xalign={0} />
-        <label ellipsize={3} maxWidthChars={9} xalign={0} class="gray2"
+        <label ellipsize={3} maxWidthChars={9} xalign={0} class="white"
           label={createComputed(() => row().cur)} />
       </box>
       <PctCell val={createComputed(() => row().pct1h)} />
@@ -486,8 +486,8 @@ function AssetRow({ row }: { row: Accessor<Asset> }) {
 // A connected-but-silent feed goes stale after 15s without a ticker frame.
 const streamState = createComputed(() => {
   if (live() && hasFrames() && !stale()) return { text: "● LIVE", cls: "positive" }
-  if (hasFrames() || marketReady()) return { text: "○ STALE", cls: "gray3" }
-  return { text: "○ OFF", cls: "gray3" }
+  if (hasFrames() || marketReady()) return { text: "○ STALE", cls: "white" }
+  return { text: "○ OFF", cls: "white" }
 })
 
 export function MarketBox() {
@@ -518,7 +518,7 @@ export function MarketBox() {
         {rows.map((row, i) => <AssetRow key={String(i)} row={row} />)}
       </box>
       <box class="hr-line" />
-      <label ellipsize={3} maxWidthChars={48} wrap class="gray3" label={createComputed(() => forex())} xalign={0.5} />
+      <label ellipsize={3} maxWidthChars={48} wrap class="white" label={createComputed(() => forex())} xalign={0.5} />
     </box>
   )
 }

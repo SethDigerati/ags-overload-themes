@@ -137,76 +137,76 @@ export function NetworkBox() {
       </box>
       <box>
         <label class="accent" xalign={1} widthRequest={netFieldWidth} label="SSID : " />
-        <label ellipsize={3} maxWidthChars={50} wrap class="gray2" xalign={0} hexpand
+        <label ellipsize={3} maxWidthChars={50} wrap class="white" xalign={0} hexpand
           label={ssid} />
       </box>
       <box>
         <label class="accent" xalign={1} widthRequest={netFieldWidth} label="ISP : " />
-        <label ellipsize={3} maxWidthChars={50} lines={1} singleLineMode class="gray2" xalign={0} hexpand
+        <label ellipsize={3} maxWidthChars={50} lines={1} singleLineMode class="white" xalign={0} hexpand
           label={isp} />
       </box>
       <box>
         <label class="accent" xalign={1} widthRequest={netFieldWidth} label="Bitrate : " />
-        <label ellipsize={3} maxWidthChars={12} wrap class="gray2" xalign={0}
+        <label ellipsize={3} maxWidthChars={12} wrap class="white" xalign={0}
           label={bitrate} />
         <label hexpand />
         <label class="accent" label="Signal : " xalign={1} />
-        <label ellipsize={3} maxWidthChars={6} wrap class="gray2" xalign={0}
+        <label ellipsize={3} maxWidthChars={6} wrap class="white" xalign={0}
           label={createComputed(() => netSignal())} />
       </box>
       <box>
         <label class="accent" xalign={1} widthRequest={netFieldWidth} label="Latency : " />
-        <label class="gray2" label="(8.8.8.8)" xalign={0} />
+        <label class="white" label="(8.8.8.8)" xalign={0} />
         <label hexpand />
-        <label ellipsize={3} maxWidthChars={30} wrap class="gray2" xalign={1}
+        <label ellipsize={3} maxWidthChars={30} wrap class="white" xalign={1}
           label={latency} />
       </box>
       <box>
         <label class="accent" xalign={1} widthRequest={netFieldWidth} label="Loss : " />
-        <label ellipsize={3} maxWidthChars={6} wrap class="gray2" xalign={0}
+        <label ellipsize={3} maxWidthChars={6} wrap class="white" xalign={0}
           label={loss} />
         <label hexpand />
         <label class="accent" label="Jitter : " xalign={1} />
-        <label ellipsize={3} maxWidthChars={10} wrap class="gray2" xalign={0}
+        <label ellipsize={3} maxWidthChars={10} wrap class="white" xalign={0}
           label={jitter} />
       </box>
       <box>
         <label class="accent" xalign={1} widthRequest={netFieldWidth} label="Connections : " />
-        <label ellipsize={3} maxWidthChars={6} wrap class="gray2" xalign={0}
+        <label ellipsize={3} maxWidthChars={6} wrap class="white" xalign={0}
           label={createComputed(() => netConnections())} />
         <label hexpand />
         <label class="accent" label="Inbound : " xalign={0} />
-        <label ellipsize={3} maxWidthChars={6} wrap class="gray2" xalign={0}
+        <label ellipsize={3} maxWidthChars={6} wrap class="white" xalign={0}
           label={createComputed(() => netInbound())} />
         <label hexpand />
         <label class="accent" label="Outbound : " xalign={1} />
-        <label ellipsize={3} maxWidthChars={6} wrap class="gray2" xalign={0}
+        <label ellipsize={3} maxWidthChars={6} wrap class="white" xalign={0}
           label={createComputed(() => netOutbound())} />
       </box>
       <box>
         <label class="accent" xalign={1} widthRequest={netFieldWidth} label="Total DL : " />
-        <label ellipsize={3} maxWidthChars={12} wrap class="gray2" xalign={0}
+        <label ellipsize={3} maxWidthChars={12} wrap class="white" xalign={0}
           label={createComputed(() => netDownTotal())} />
         <label hexpand />
         <label class="accent" label="Total UL : " xalign={1} />
-        <label ellipsize={3} maxWidthChars={12} wrap class="gray2" xalign={0}
+        <label ellipsize={3} maxWidthChars={12} wrap class="white" xalign={0}
           label={createComputed(() => netUpTotal())} />
       </box>
       <box>
         <label class="accent" xalign={1} widthRequest={netFieldWidth} label="Down : " />
-        <label ellipsize={3} maxWidthChars={20} wrap class="gray2" xalign={0} hexpand
+        <label ellipsize={3} maxWidthChars={20} wrap class="white" xalign={0} hexpand
           label={createComputed(() => formatSpeed(netDownSpeed()))} />
       </box>
       {graphs.networkDown && <Graph data={netDownGraphData} width={399} height={40} />}
       {graphs.networkUp && <Graph data={netUpGraphData} width={399} height={40} reversed />}
       <box>
         <label class="accent" xalign={1} widthRequest={netFieldWidth} label="Up : " />
-        <label ellipsize={3} maxWidthChars={20} wrap class="gray2" xalign={0} hexpand
+        <label ellipsize={3} maxWidthChars={20} wrap class="white" xalign={0} hexpand
           label={createComputed(() => formatSpeed(netUpSpeed()))} />
       </box>
       <box>
         <label class="accent" xalign={1} widthRequest={netFieldWidth} label="Local IP : " />
-        <label ellipsize={3} maxWidthChars={50} wrap class="gray2" xalign={0} hexpand
+        <label ellipsize={3} maxWidthChars={50} wrap class="white" xalign={0} hexpand
           label={localIp} />
       </box>
     </box>

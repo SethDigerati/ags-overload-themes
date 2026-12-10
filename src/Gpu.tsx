@@ -55,28 +55,28 @@ export function GpuBox() {
       <box visible={createComputed(() => model() !== "")}>
         <label class="accent" xalign={1} widthRequest={gpuFieldWidth} label="Model : " />
         <box widthRequest={300}>
-          <label ellipsize={3} maxWidthChars={42} singleLineMode class="gray2" xalign={0} hexpand
+          <label ellipsize={3} maxWidthChars={42} singleLineMode class="white" xalign={0} hexpand
             label={model} />
         </box>
       </box>
       <box visible={createComputed(() => type() !== "")}>
         <label class="accent" xalign={1} widthRequest={gpuFieldWidth} label="Type : " />
-        <label ellipsize={3} maxWidthChars={42} class="gray2" xalign={0} hexpand
+        <label ellipsize={3} maxWidthChars={42} class="white" xalign={0} hexpand
           label={type} />
       </box>
       <box visible={createComputed(() => driver() !== "")}>
         <label class="accent" xalign={1} widthRequest={gpuFieldWidth} label="Driver : " />
-        <label ellipsize={3} maxWidthChars={42} class="gray2" xalign={0} hexpand
+        <label ellipsize={3} maxWidthChars={42} class="white" xalign={0} hexpand
           label={driver} />
       </box>
       <box visible={createComputed(() => memory() !== "")}>
         <label class="accent" xalign={1} widthRequest={gpuFieldWidth} label="Memory : " />
-        <label ellipsize={3} maxWidthChars={42} class="gray2" xalign={0} hexpand
+        <label ellipsize={3} maxWidthChars={42} class="white" xalign={0} hexpand
           label={memory} />
       </box>
       <box visible={createComputed(() => freq() !== "")}>
         <label class="accent" xalign={1} widthRequest={gpuFieldWidth} label="Frequency : " />
-        <label ellipsize={3} maxWidthChars={42} class="gray2" xalign={0} hexpand
+        <label ellipsize={3} maxWidthChars={42} class="white" xalign={0} hexpand
           label={freq} />
       </box>
     </box>

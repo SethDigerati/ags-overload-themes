@@ -345,7 +345,7 @@ export function QuoteBox() {
             valign={Gtk.Align.CENTER}
           />
         </box>
-        <label wrap maxWidthChars={40} class="gray1" label={quoteText} xalign={0} hexpand valign={Gtk.Align.CENTER} />
+        <label wrap maxWidthChars={40} class="white" label={quoteText} xalign={0} hexpand valign={Gtk.Align.CENTER} />
       </box>
       <label
         wrap

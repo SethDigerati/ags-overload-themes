@@ -299,35 +299,35 @@ export function MusicBox() {
                       metric rounding. */}
                   <box>
                     <label class="accent" label="Track: " xalign={0} />
-                    <label ellipsize={3} maxWidthChars={32} class="gray2" label={item.track} xalign={0} hexpand />
+                    <label ellipsize={3} maxWidthChars={32} class="white" label={item.track} xalign={0} hexpand />
                   </box>
                   <box>
                     <label class="accent" label="Artist: " xalign={0} />
-                    <label ellipsize={3} maxWidthChars={32} class="gray3" label={item.artist} xalign={0} hexpand />
+                    <label ellipsize={3} maxWidthChars={32} class="white" label={item.artist} xalign={0} hexpand />
                   </box>
                   {/* No album: hide the row instead of printing "Unknown". */}
                   {item.album ? (
                     <box>
                       <label class="accent" label="Album: " xalign={0} />
-                      <label ellipsize={3} maxWidthChars={32} class="gray3" label={item.album} xalign={0} hexpand />
+                      <label ellipsize={3} maxWidthChars={32} class="white" label={item.album} xalign={0} hexpand />
                     </box>
                   ) : null}
                   {MUSIC_OPTIONS.show.has("duration") && item.duration ? (
                     <box>
                       <label class="accent" label="Duration: " xalign={0} />
-                      <label ellipsize={3} maxWidthChars={30} class="gray3" label={item.duration} xalign={0} />
+                      <label ellipsize={3} maxWidthChars={30} class="white" label={item.duration} xalign={0} />
                     </box>
                   ) : null}
                   {MUSIC_OPTIONS.show.has("plays") && item.playcount ? (
                     <box>
                       <label class="accent" label="Plays: " xalign={0} />
-                      <label ellipsize={3} maxWidthChars={30} class="gray3" label={`${item.playcount} plays`} xalign={0} />
+                      <label ellipsize={3} maxWidthChars={30} class="white" label={`${item.playcount} plays`} xalign={0} />
                     </box>
                   ) : null}
                   {MUSIC_OPTIONS.show.has("artist_plays") && item.artistPlaycount ? (
                     <box>
                       <label class="accent" label="Artist plays: " xalign={0} />
-                      <label ellipsize={3} maxWidthChars={28} class="gray3" label={`${item.artistPlaycount} plays`} xalign={0} />
+                      <label ellipsize={3} maxWidthChars={28} class="white" label={`${item.artistPlaycount} plays`} xalign={0} />
                     </box>
                   ) : null}
                   {/* Only the top row carries a time line; the two older
@@ -339,7 +339,7 @@ export function MusicBox() {
                         label={item.nowPlaying ? "Playing since: " : "Last listened: "}
                         xalign={0}
                       />
-                      <label class="gray3" label={createComputed(timeLabel)} xalign={0} />
+                      <label class="white" label={createComputed(timeLabel)} xalign={0} />
                     </box>
                   ) : null}
                 </box>
