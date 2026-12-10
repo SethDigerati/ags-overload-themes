@@ -227,13 +227,13 @@ async function resolveAuthorImage(author: string, remoteUrl?: string): Promise<s
     } catch { /* fall through to the initials avatar */ }
   }
 
-  // 2. Fallback to UI-Avatars with the theme accent on dark (#1a1a1a).
+  // 2. Fallback to UI-Avatars with the theme accent on black (#000000).
   // `ags/fetch` decodes %XX before the request, so keep the name ASCII and
   // use "+" for spaces instead of percent-escaping it (the API accepts both).
   try {
     const safeName = author.normalize("NFKD").replace(/[^\x20-\x7E]/g, "")
       .trim().replace(/\s+/g, "+") || "Author"
-    const avatarUrl = `https://ui-avatars.com/api/?name=${safeName}&size=80&background=1a1a1a&color=${colors.yellow.slice(1)}`
+    const avatarUrl = `https://ui-avatars.com/api/?name=${safeName}&size=80&background=000000&color=${colors.yellow.slice(1)}`
     const res = await getBytes(avatarUrl)
     if (res.ok) {
       const path = adopt(res.bytes)
