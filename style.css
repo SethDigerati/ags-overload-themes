@@ -117,7 +117,7 @@ label.clock-large {
 
 label.date-large {
   font-size: 15pt;
-  color: #EAEAEA;
+  color: #FFFFFF;
   line-height: 0.8;
 }
 
@@ -166,7 +166,7 @@ box.cpu-yellow {
 .placeholder-icon {
   font-size: 24pt;
   color: @accent;
-  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.9);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 1);
 }
 
 .hidden-icon {
