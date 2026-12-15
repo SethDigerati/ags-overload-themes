@@ -7,6 +7,9 @@ export type Track = {
   track: string
   album?: string
   duration?: string
+  /** Numeric track length in ms, when the provider supplied one. Internal:
+   * drives stale (presumably paused/ended) detection; `duration` is display. */
+  durationMs?: number
   playcount?: string
   artistPlaycount?: string
   /** Unix seconds of the scrobble that produced this row. */
@@ -28,6 +31,10 @@ export type ProviderFeed = {
   nowPlayingSince?: number
   /** The provider says something is playing but the row metadata is missing. */
   nowPlayingPending?: boolean
+  /** The now-playing entry outlived its expected end (startedAt + duration +
+   * grace) with no scrobble: presumably paused/stopped on the source device.
+   * The row is kept, but playback is reported as paused. */
+  nowPlayingStale?: boolean
 }
 
 export interface MusicProvider {
@@ -39,6 +46,12 @@ export interface MusicProvider {
    * credentials exist but whose API now rejects every call (Last.fm error 33).
    */
   probe?(): Promise<boolean>
+  /**
+   * Optional realtime hint. The callback must trigger a normal `fetchFeed()`
+   * rather than publish provider payloads directly, so REST remains the
+   * source of truth for assembly, artwork, and fallback polling.
+   */
+  subscribe?(onEvent: () => void): () => void
   fetchFeed(): Promise<ProviderFeed>
 }
 
@@ -149,6 +162,24 @@ export function resolveNowPlaying(
   return { nowPlaying, scrobbled: false }
 }
 
+export const NOW_PLAYING_STALE_GRACE_SEC = 120
+
+// ListenBrainz has no pause event: a playing-now entry just sits in Redis
+// until it expires or is scrobbled. Once the expected end (start + duration)
+// plus grace has passed with no scrobble, the entry is stale — the source
+// device presumably paused, stopped, or skipped without scrobbling. Without
+// a known duration there is no honest expiry, so the entry is trusted as-is.
+export function isNowPlayingStale(
+  startedAt: number | undefined,
+  durationMs: number | undefined,
+  nowSeconds: number,
+  graceSec = NOW_PLAYING_STALE_GRACE_SEC,
+): boolean {
+  if (!startedAt || startedAt <= 0 || !Number.isFinite(startedAt)) return false
+  if (durationMs == null || !Number.isFinite(durationMs) || durationMs <= 0) return false
+  return nowSeconds > startedAt + durationMs / 1000 + graceSec
+}
+
 // Two entries are the same play when they identify the same recording (or the
 // same normalized artist/track) and fall inside the dedupe window. A missing
 // timestamp on either side counts as the same play so a now-playing row still
@@ -190,6 +221,7 @@ export function feedSignature(
   playback: PlaybackState = "unknown",
   nowPlayingSince?: number,
   nowPlayingPending = false,
+  nowPlayingStale = false,
 ): string {
   const fields = (t: Track) => [
     t.artist,
@@ -197,6 +229,7 @@ export function feedSignature(
     t.album ?? "",
     t.image,
     t.duration ?? "",
+    t.durationMs ?? "",
     t.playcount ?? "",
     t.artistPlaycount ?? "",
     t.recordingMbid ?? "",
@@ -212,5 +245,6 @@ export function feedSignature(
     playback,
     nowPlayingSince: nowPlayingSince ?? 0,
     nowPlayingPending,
+    nowPlayingStale,
   })
 }

@@ -8,7 +8,9 @@ import { resolveSource, getLastfmState } from "./music/index"
 import { BLUR_PLACEHOLDER, cleanupLegacy, ensureBlurPlaceholder } from "./music/artwork"
 import {
   feedSignature,
+  formatDurationMs,
   formatRelativeTime,
+  isNowPlayingStale,
   type MusicProvider,
   type Track,
 } from "./music/model"
@@ -27,11 +29,17 @@ type FeedStatus = {
   enrichmentDown?: boolean
   /** Provider says playing, but the row metadata has not arrived yet. */
   pending?: boolean
+  /** Now-playing entry outlived its expected end: row kept, shown paused. */
+  stale?: boolean
 }
 
 const [tracks, setTracks] = createState<Track[]>([])
 const [feedStatus, setFeedStatus] = createState<FeedStatus>({ kind: "checking" })
 const [nowMs, setNowMs] = createState(Date.now())
+
+// Ready signal for the column Reveal cascade: `checking` is only the initial
+// value, so the first publish (playing/paused/idle/error/no-source) flips this.
+export const musicReady = createComputed(() => feedStatus().kind !== "checking")
 
 const FETCH_TIMEOUT_MS = 45_000
 
@@ -44,6 +52,11 @@ let _watchdog = 0
 let _lastUpdated: number | undefined
 let _lastStatus: FeedStatus = { kind: "checking" }
 let _warnedPlays = false
+let _pollTimer = 0
+let _pollQueued = false
+let _stopProviderEvents: (() => void) | null = null
+
+const SOCKET_POLL_DEBOUNCE_MS = 350
 
 function publish(next: FeedStatus): void {
   _lastStatus = next
@@ -75,6 +88,10 @@ function armWatchdog(active: MusicProvider, runId: number): void {
       playsUnavailable: _lastStatus.playsUnavailable,
       enrichmentDown: _lastStatus.enrichmentDown,
     })
+    if (_pollQueued) {
+      _pollQueued = false
+      requestPoll()
+    }
     return GLib.SOURCE_REMOVE
   })
 }
@@ -127,6 +144,7 @@ async function fetchMusic(): Promise<void> {
       feed.playback ?? "unknown",
       feed.nowPlayingSince,
       feed.nowPlayingPending ?? false,
+      feed.nowPlayingStale ?? false,
     )
 
     const wantsPlays =
@@ -169,6 +187,7 @@ async function fetchMusic(): Promise<void> {
       playsUnavailable,
       enrichmentDown,
       pending: feed.nowPlayingPending ?? false,
+      stale: feed.nowPlayingStale ?? false,
     })
   } catch (e) {
     if (runId !== _runId) return
@@ -186,12 +205,32 @@ async function fetchMusic(): Promise<void> {
     if (runId === _runId) {
       clearWatchdog()
       _fetching = false
+      if (_pollQueued) {
+        _pollQueued = false
+        requestPoll()
+      }
     }
   }
 }
 
 function poll(): void {
   fetchMusic().catch((e) => console.error("music poll:", e))
+}
+
+// Realtime hints (e.g. ListenBrainz socket) only schedule a normal REST
+// refresh. Debounce bursts, and coalesce requests that arrive mid-fetch into
+// exactly one trailing refresh when the current run finishes.
+function requestPoll(): void {
+  if (_pollTimer) return
+  _pollTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, SOCKET_POLL_DEBOUNCE_MS, () => {
+    _pollTimer = 0
+    if (_fetching) {
+      _pollQueued = true
+      return GLib.SOURCE_REMOVE
+    }
+    poll()
+    return GLib.SOURCE_REMOVE
+  })
 }
 
 async function startMusic(): Promise<void> {
@@ -219,6 +258,7 @@ async function startMusic(): Promise<void> {
     return
   }
   provider = resolved
+  _stopProviderEvents = resolved.subscribe?.(() => requestPoll()) ?? null
   // ListenBrainz exposes an authoritative playing-now endpoint, so poll it
   // faster than the general music interval. Last.fm has no equivalent and
   // stays on the slower cadence.
@@ -253,8 +293,31 @@ export function MusicBox() {
           // share that geometry, so rows never shift a pixel when a track
           // gains or loses artwork.
           const outerSize = size + 4
+          // Live: elapsed / duration when both are known, else a relative
+          // "Playing since". Stale (entry outlived its expected end): the
+          // pause moment is unknowable, so say only when it started.
+          // Live staleness check (in addition to the publish-time flag) so a
+          // retained now-playing row demotes itself even while polls fail.
+          const staleNow = () =>
+            Boolean(feedStatus().stale) ||
+            isNowPlayingStale(item.startedAt, item.durationMs, Math.floor(nowMs() / 1000))
+          const captionLabel = () => {
+            if (!item.nowPlaying) return "Last listened: "
+            if (staleNow()) return "Started: "
+            return item.startedAt && item.duration ? "Playing: " : "Playing since: "
+          }
           const timeLabel = () => {
-            if (item.listenedAt) return formatRelativeTime(item.listenedAt, nowMs())
+            if (!item.nowPlaying) {
+              return item.listenedAt ? formatRelativeTime(item.listenedAt, nowMs()) : ""
+            }
+            if (staleNow()) return item.startedAt ? formatRelativeTime(item.startedAt, nowMs()) : "now"
+            if (item.startedAt && item.durationMs != null && item.duration) {
+              const elapsedMs = Math.min(
+                Math.max(nowMs() - item.startedAt * 1000, 0),
+                item.durationMs,
+              )
+              return `${formatDurationMs(elapsedMs) ?? "0:00"} / ${item.duration}`
+            }
             if (item.startedAt) return formatRelativeTime(item.startedAt, nowMs())
             return "now"
           }
@@ -330,13 +393,14 @@ export function MusicBox() {
                       <label ellipsize={3} maxWidthChars={28} class="white" label={`${item.artistPlaycount} plays`} xalign={0} />
                     </box>
                   ) : null}
-                  {/* Only the top row carries a time line; the two older
+                  {/* Only the top row carries a time line: live "Playing: …" /
+                      "Started: …", finished "Last listened: …". The two older
                       visible rows stay compact. */}
-                  {MUSIC_OPTIONS.show.has("played") && idx.peek() === 0 && (item.listenedAt || item.nowPlaying) ? (
+                  {MUSIC_OPTIONS.show.has("played") && idx.peek() === 0 && (item.nowPlaying || item.listenedAt) ? (
                     <box>
                       <label
                         class="accent"
-                        label={item.nowPlaying ? "Playing since: " : "Last listened: "}
+                        label={createComputed(captionLabel)}
                         xalign={0}
                       />
                       <label class="white" label={createComputed(timeLabel)} xalign={0} />

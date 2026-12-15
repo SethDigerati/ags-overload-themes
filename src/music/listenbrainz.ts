@@ -1,11 +1,17 @@
 import GLib from "gi://GLib?version=2.0"
 import { env } from "../../config"
+import { createWebSocketStream, type WebSocketStreamHandle } from "../util"
 import { resolveArtwork } from "./artwork"
 import { httpGetJson } from "./http"
+import {
+  listenBrainzSubscribeFrame,
+  parseListenBrainzSocketFrames,
+} from "./listenbrainzSocketProtocol"
 import {
   assembleFeed,
   cleanName,
   formatDurationMs,
+  isNowPlayingStale,
   resolveNowPlaying,
   sameRecording,
   type MusicProvider,
@@ -22,8 +28,8 @@ const USER_AGENT =
   "ags-overload-themes/1.0 (https://github.com/SethDigerati/ags-overload-themes)"
 
 const REQUEST_DELAY_MS = 1000
-const NOW_RETRY_DELAY_MS = 2000
 const NOW_GRACE_MS = 2 * 60 * 1000
+const SOCKET_URL = "wss://listenbrainz.org/socket.io/?EIO=4&transport=websocket"
 
 type ListenBrainzMetadata = {
   artist_name?: string
@@ -87,6 +93,7 @@ function toTrack(listen: ListenBrainzListen): Track | null {
     album: cleanName(metadata?.release_name) ?? cleanName(mapping?.release_name),
     image: "",
     duration: duration ? formatDurationMs(duration) : undefined,
+    durationMs: duration,
     listenedAt: Number.isFinite(listen.listened_at) ? listen.listened_at : undefined,
     recordingMbid,
     recordingMsid: listen.recording_msid || undefined,
@@ -107,19 +114,26 @@ async function loadArtwork(track: Track, listen: ListenBrainzListen): Promise<vo
   })
 }
 
-// Last confirmed now-playing row. ListenBrainz sometimes reports
-// `playing_now: true` with no metadata (or an empty listens array), so keep
-// the last good row briefly instead of flashing Paused.
+// Last confirmed now-playing row. If ListenBrainz returns a playing entry
+// whose artist/track cannot be parsed, keep this row only during the short
+// pending grace below. An empty `listens` array is definitive Paused instead:
+// the response's `playing_now` field is always true and is not state.
 let cachedListen: ListenBrainzListen | null = null
 let cachedTrack: Track | null = null
 let cachedFirstSeen = 0
 let cachedLastConfirmed = 0
+let pendingSince = 0
+
+function clearPending(): void {
+  pendingSince = 0
+}
 
 function clearNowCache(): void {
   cachedListen = null
   cachedTrack = null
   cachedFirstSeen = 0
   cachedLastConfirmed = 0
+  clearPending()
 }
 
 function usableCachedNow(nowSeconds: number): { track: Track; listen: ListenBrainzListen } | null {
@@ -136,7 +150,6 @@ function requestHeaders(): Record<string, string> {
 
 type NowPlayingResult =
   | { status: "playing"; listen: ListenBrainzListen }
-  | { status: "playing-no-metadata" }
   | { status: "paused" }
   | { status: "error"; detail: string }
 
@@ -150,11 +163,13 @@ async function fetchNow(): Promise<NowPlayingResult> {
       return { status: "error", detail }
     }
     const payload = res.data?.payload
-    const listen = payload?.listens?.[0]
-    if (listen) return { status: "playing", listen }
-    // `playing_now` is authoritative even when metadata has not arrived yet.
-    if (payload?.playing_now === true) return { status: "playing-no-metadata" }
-    return { status: "paused" }
+    if (!payload || !Array.isArray(payload.listens)) {
+      return { status: "error", detail: "playing-now malformed response" }
+    }
+    const listen = payload.listens[0]
+    // ListenBrainz always sets `payload.playing_now: true` on this endpoint,
+    // even for `count: 0`. Presence of a listen is the actual playing state.
+    return listen ? { status: "playing", listen } : { status: "paused" }
   } catch (e) {
     console.error("music[listenbrainz] playing-now:", e)
     return { status: "error", detail: "playing-now request failed" }
@@ -181,16 +196,8 @@ function delay(ms: number): Promise<void> {
 
 async function fetchFeed(): Promise<ProviderFeed> {
   const nowSeconds = Math.floor(Date.now() / 1000)
-  let nowResult = await fetchNow()
+  const nowResult = await fetchNow()
   if (nowResult.status === "error") throw new Error(nowResult.detail)
-
-  // A `playing_now: true` payload can arrive before its metadata. One short
-  // retry usually catches the populated response without waiting a full poll.
-  if (nowResult.status === "playing-no-metadata") {
-    await delay(NOW_RETRY_DELAY_MS)
-    const retry = await fetchNow()
-    if (retry.status !== "error") nowResult = retry
-  }
 
   // The two endpoints answer different questions; serialize them to stay
   // inside ListenBrainz's documented one-request-per-second guidance.
@@ -211,33 +218,37 @@ async function fetchFeed(): Promise<ProviderFeed> {
   let playback: ProviderFeed["playback"] = "unknown"
   let nowPlayingSince: number | undefined
   let nowPlayingPending = false
+  let nowPlayingStale = false
 
   if (nowResult.status === "paused") {
     clearNowCache()
     playback = "paused"
-  } else if (nowResult.status === "playing-no-metadata") {
-    playback = "playing"
-    nowPlayingPending = true
-    const cached = usableCachedNow(nowSeconds)
-    if (cached) {
-      nowPlaying = cached.track
-      nowPlayingListen = cached.listen
-    } else {
-      clearNowCache()
-    }
   } else if (nowResult.status === "playing") {
-    playback = "playing"
     const track = toTrack(nowResult.listen)
     if (!track) {
-      nowPlayingPending = true
-      const cached = usableCachedNow(nowSeconds)
-      if (cached) {
-        nowPlaying = cached.track
-        nowPlayingListen = cached.listen
+      // A listen object is present, so ListenBrainz has a playing entry; only
+      // its artist/track are unusable. Treat that as transient pending state,
+      // never as proof that playback continues indefinitely.
+      if (!pendingSince) pendingSince = nowSeconds
+      if ((nowSeconds - pendingSince) * 1000 <= NOW_GRACE_MS) {
+        playback = "playing"
+        nowPlayingPending = true
+        const cached = usableCachedNow(nowSeconds)
+        if (cached) {
+          nowPlaying = cached.track
+          nowPlayingListen = cached.listen
+        }
       } else {
+        playback = "paused"
+        // Preserve pendingSince: clearing it would restart the grace on the
+        // next poll and loop back to Playing for another two minutes.
+        const since = pendingSince
         clearNowCache()
+        pendingSince = since
       }
     } else {
+      clearPending()
+      playback = "playing"
       track.listenedAt = undefined
       const inserted = Number(nowResult.listen.inserted_at)
       const insertedAt =
@@ -285,7 +296,24 @@ async function fetchFeed(): Promise<ProviderFeed> {
     if (donor) {
       if (!nowPlaying.album && donor.album) nowPlaying.album = donor.album
       if (!nowPlaying.duration && donor.duration) nowPlaying.duration = donor.duration
+      if (nowPlaying.durationMs == null && donor.durationMs != null) {
+        nowPlaying.durationMs = donor.durationMs
+      }
     }
+  }
+
+  // No pause event exists on ListenBrainz: an entry that outlives its
+  // expected end (start + duration + grace) without a scrobble is stale —
+  // presumably paused/stopped on the source device. Keep the row (it is the
+  // current track) but report paused. A client that re-sends playing_now on
+  // resume produces a fresh inserted_at and becomes live again next poll.
+  if (
+    nowPlaying &&
+    playback === "playing" &&
+    isNowPlayingStale(nowPlaying.startedAt, nowPlaying.durationMs, nowSeconds)
+  ) {
+    nowPlayingStale = true
+    playback = "paused"
   }
 
   if (nowPlaying && nowPlayingListen) listensByTrack.set(nowPlaying, nowPlayingListen)
@@ -301,12 +329,75 @@ async function fetchFeed(): Promise<ProviderFeed> {
     }),
   )
 
-  return { nowPlaying, tracks: display, playback, nowPlayingSince, nowPlayingPending }
+  return { nowPlaying, tracks: display, playback, nowPlayingSince, nowPlayingPending, nowPlayingStale }
+}
+
+// ── Realtime hint ─────────────────────────────────────────────────────────
+// The socket only tells Music.tsx to refresh sooner. REST polling remains
+// authoritative and continues at the normal cadence if the socket is down.
+
+let socketStream: WebSocketStreamHandle | null = null
+let socketListener: (() => void) | null = null
+let socketNamespaceRequested = false
+let socketSubscribed = false
+
+function handleSocketData(data: string): void {
+  for (const action of parseListenBrainzSocketFrames(data)) {
+    switch (action.kind) {
+      case "pong":
+        socketStream?.send("3")
+        break
+      case "namespace-connect":
+        if (!socketNamespaceRequested) {
+          socketNamespaceRequested = true
+          socketStream?.send("40")
+        }
+        break
+      case "subscribe":
+        if (!socketSubscribed) {
+          socketSubscribed = true
+          socketStream?.send(listenBrainzSubscribeFrame(USERNAME))
+        }
+        break
+      case "event":
+        if (action.event === "playing_now" || action.event === "listen") {
+          socketListener?.()
+        }
+        break
+    }
+  }
+}
+
+function subscribe(onEvent: () => void): () => void {
+  if (!USERNAME) return () => {}
+
+  socketListener = onEvent
+  if (!socketStream) {
+    socketStream = createWebSocketStream(SOCKET_URL, handleSocketData, undefined, (connected) => {
+      if (connected) {
+        console.log("music[listenbrainz] websocket connected (REST fallback polling remains on)")
+      } else {
+        socketNamespaceRequested = false
+        socketSubscribed = false
+        console.log("music[listenbrainz] websocket disconnected (REST polling continues)")
+      }
+    })
+  }
+
+  return () => {
+    if (socketListener !== onEvent) return
+    socketListener = null
+    socketNamespaceRequested = false
+    socketSubscribed = false
+    socketStream?.close()
+    socketStream = null
+  }
 }
 
 export const listenbrainz: MusicProvider = {
   id: "listenbrainz",
   label: "ListenBrainz",
   isConfigured: () => Boolean(USERNAME),
+  subscribe,
   fetchFeed,
 }

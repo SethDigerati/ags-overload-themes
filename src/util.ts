@@ -133,6 +133,8 @@ export type WebSocketStreamHandle = {
   close(): void
   /** Currently connected and receiving frames. */
   isOpen(): boolean
+  /** Send a text frame on the live socket. Returns false when not open. */
+  send(data: string): boolean
   /** Force an immediate reconnect attempt (resets the backoff ladder). */
   reconnect(): void
 }
@@ -316,6 +318,16 @@ export function createWebSocketStream(
 
   return {
     isOpen: () => open,
+    send(data: string) {
+      if (disposed || !conn || !open) return false
+      try {
+        conn.send_text(data)
+        return true
+      } catch (e) {
+        onDisconnect(conn, e)
+        return false
+      }
+    },
     reconnect() {
       if (disposed) return
       attempt = 0
