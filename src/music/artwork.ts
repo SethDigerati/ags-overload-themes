@@ -1,6 +1,6 @@
 import GLib from "gi://GLib?version=2.0"
 import { colors } from "../../config"
-import { writeFile, exec } from "../util"
+import { writeFile } from "../util"
 import { httpGet, httpGetJson, queryString } from "./http"
 
 export const DATA_DIR = "/tmp/ags/music"
@@ -215,17 +215,26 @@ export async function resolveArtwork(req: ArtworkRequest): Promise<string> {
 }
 
 // One-time migration: remove legacy fixed-name covers and superseded
-// placeholder tile versions left by previous versions.
+// placeholder tile versions left by previous versions. In-process directory
+// scan + unlink: this runs synchronously at startup, and forking `ls`/`rm`
+// per stale file put subprocess latency on the first-paint path.
 export function cleanupLegacy(): void {
   try {
     const currentTile = BLUR_PLACEHOLDER.slice(BLUR_PLACEHOLDER.lastIndexOf("/") + 1)
-    const names = exec(["ls", DATA_DIR]).split("\n").map((n) => n.trim()).filter(Boolean)
-    for (const n of names) {
-      const staleCover = /^cover_\d\.jpg$/.test(n) || /^cover_\d+_\d+\.jpg$/.test(n)
-      const staleTile = /^placeholder_blur_.*\.svg$/.test(n) && n !== currentTile
-      if (staleCover || staleTile) {
-        try { exec(["rm", "-f", `${DATA_DIR}/${n}`]) } catch { /* ignore */ }
+    const dir = GLib.Dir.open(DATA_DIR, 0)
+    if (!dir) return
+    try {
+      let name = dir.read_name()
+      while (name !== null) {
+        if (name !== "." && name !== "..") {
+          const staleCover = /^cover_\d\.jpg$/.test(name) || /^cover_\d+_\d+\.jpg$/.test(name)
+          const staleTile = /^placeholder_blur_.*\.svg$/.test(name) && name !== currentTile
+          if (staleCover || staleTile) {
+            try { GLib.unlink(`${DATA_DIR}/${name}`) } catch { /* ignore */ }
+          }
+        }
+        name = dir.read_name()
       }
-    }
+    } finally { dir.close() }
   } catch { /* ignore */ }
 }
