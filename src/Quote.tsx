@@ -200,6 +200,11 @@ const [quote, setQuote] = createState(initialQuote)
 const [authorImage, setAuthorImage] = createState(initialImage)
 const [phase, setPhase] = createState<Phase>(hadCache ? "cached" : "fetching")
 
+// Ready signal for the column Reveal cascade. A disk-cached quote is ready
+// instantly; without one, reveal only once the first fetch settles (fresh,
+// unavailable, or offline) instead of flashing the fetching placeholder.
+export const quoteReady = createComputed(() => phase() !== "fetching" || !!quote().text)
+
 async function resolveAuthorImage(author: string, remoteUrl?: string): Promise<string> {
   if (!author) return ""
   const dest = authorImagePath(author)

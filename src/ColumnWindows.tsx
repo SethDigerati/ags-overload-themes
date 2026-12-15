@@ -3,17 +3,17 @@ import { Astal, Gdk, Gtk } from "ags/gtk4"
 import { createEffect, createState, type Accessor } from "ags"
 import { timeout } from "ags/time"
 import { rightColumnWidgets, leftColumnWidgets } from "../config"
-import { hwReady } from "../data"
+import { procReady, sysReady, gpuReady, netReady } from "../data"
 import { SystemBox } from "./System"
 import { CpuBox } from "./Cpu"
 import { GpuBox } from "./Gpu"
 import { MemoryBox } from "./Memory"
 import { NetworkBox } from "./Network"
 import { WeatherBox, weatherReady } from "./Weather"
-import { MusicBox } from "./Music"
+import { MusicBox, musicReady } from "./Music"
 import { MarketBox, marketReady } from "./Market"
-import { QuoteBox } from "./Quote"
-import { NewsBox } from "./News"
+import { QuoteBox, quoteReady } from "./Quote"
+import { NewsBox, newsReady } from "./News"
 
 const { TOP, RIGHT, LEFT } = Astal.WindowAnchor
 
@@ -35,16 +35,21 @@ const widgetMap: Record<string, any> = {
 }
 
 // A widget reveals once it is both far enough down the stagger queue and past
-// its own first data. Widgets with no signal below fall back to the stagger
-// slot alone, so the cascade still reads as a cascade.
+// its own first data. Every widget has a signal: the hardware widgets use the
+// fine-grained data.ts signals (each flips as soon as its own first data
+// lands, instead of all waiting for the slowest discovery step), and the
+// network-backed widgets flip on their first settled fetch.
 const readiness: Record<string, Accessor<boolean> | undefined> = {
-  SystemBox: hwReady,
-  CpuBox: hwReady,
-  MemoryBox: hwReady,
-  GpuBox: hwReady,
-  NetworkBox: hwReady,
+  SystemBox: sysReady,
+  CpuBox: procReady,
+  MemoryBox: procReady,
+  GpuBox: gpuReady,
+  NetworkBox: netReady,
   WeatherBox: weatherReady,
   MarketBox: marketReady,
+  MusicBox: musicReady,
+  QuoteBox: quoteReady,
+  NewsBox: newsReady,
 }
 
 const STAGGER_MS = 50

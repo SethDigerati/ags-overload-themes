@@ -46,6 +46,10 @@ const [newsData, setNewsData] = createState<NewsState>({
   loaded: false,
 })
 
+// Ready signal for the column Reveal cascade: loaded flips on the first
+// successful category, the first error, or the missing-key early exit.
+export const newsReady = createComputed(() => newsData().loaded)
+
 let started = false
 let paused = false // 401/403: retrying cannot help, keep the error visible
 let blockedUntil = 0 // 429: back off for an hour
