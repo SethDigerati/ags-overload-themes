@@ -16,39 +16,16 @@ window.LeftColumn {
   margin-top: 10px;
 }
 
-/* Column shell: the scroller and its viewport stay transparent so the layer
-   surface adds no panel behind the widgets. The 2px right gutter lives on the
-   inner box; 399px window - 2px gutter = 397px of usable content. */
-window > scrolledwindow,
-window > scrolledwindow > viewport,
-scrolledwindow.column-scroll {
-  background-color: transparent;
-  border-width: 0;
-  border-style: none;
-}
-
+/* Column shell: the layer surface stays transparent so it adds no panel
+   behind the widgets. There is deliberately no scroller: ColumnWindows.tsx
+   bounds the window height and the Compact/Short tiers shrink type on short
+   screens instead. The 2px right gutter lives on the inner box; 399px
+   window - 2px gutter = 397px of usable content. */
 box.column-body {
   padding-top: 0;
   padding-right: 2px;
   padding-bottom: 0;
   padding-left: 0;
-}
-
-/* Overlay scrollbar: thin accent thumb, no trough. Both policies are EXTERNAL
-   so the scrollbar never steals 2px from the column content. */
-scrolledwindow.column-scroll scrollbar {
-  min-width: 2px;
-  padding: 0;
-  background-color: transparent;
-  border-width: 0;
-  border-style: none;
-}
-
-scrolledwindow.column-scroll scrollbar slider {
-  min-width: 2px;
-  min-height: 24px;
-  border-radius: 2px;
-  background-color: alpha(@accent, 0.35);
 }
 
 label.section-header {
@@ -174,7 +151,7 @@ box.cpu-yellow {
 }
 
 /* Weather labels use ellipsize without wrap so long names truncate instead of
-   growing the row. The column scroller caps the surface at 399px regardless. */
+   growing the row. The fixed 399px column width caps the surface regardless. */
 label.weather-desc {
   color: #FFFFFF;
   font-size: 15pt;
@@ -272,8 +249,10 @@ drawingarea.cpu-graph {
 
 /* Compact mode is applied by ColumnWindows.tsx when the screen-fit height is
    below ~1300px (1080p and 768p laptops). It shrinks type and the large
-   weather/system blocks before the column has to scroll; the scroller remains
-   the final guarantee that every header is reachable. */
+   weather/system blocks so more widgets fit the bounded, non-scrolling
+   surface. Short mode (<850px usable, i.e. 768p-class displays) tightens
+   further; at that height the lowest widgets may still sit below the fold,
+   which is accepted in place of a scrollbar. */
 window.Compact label.section-header {
   font-size: 10pt;
 }
@@ -323,6 +302,45 @@ window.Compact drawingarea.graph {
 
 window.Compact drawingarea.cpu-graph {
   margin-bottom: 2px;
+}
+
+/* Short mode: second shrink tier for 768p-class screens, layered on Compact. */
+window.Short label.weekday {
+  font-size: 24pt;
+}
+
+window.Short label.clock-large {
+  font-size: 14pt;
+}
+
+window.Short label.date-large {
+  font-size: 11pt;
+}
+
+window.Short label.weather-desc {
+  font-size: 12pt;
+}
+
+window.Short box.weather-row {
+  margin-top: -18px;
+}
+
+window.Short label.weather-temp {
+  font-size: 18pt;
+  margin-top: 60px;
+}
+
+window.Short box.forecast-header {
+  margin-top: 0;
+}
+
+window.Short drawingarea.graph {
+  margin-top: 1px;
+  margin-bottom: 1px;
+}
+
+window.Short drawingarea.cpu-graph {
+  margin-bottom: 1px;
 }
 
 /* OPTIONAL contrast scrim for bright wallpapers. It is intentionally inactive:

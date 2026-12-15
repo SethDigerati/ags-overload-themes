@@ -52,8 +52,9 @@ const REVEAL_MS = 280
 
 // Gdk 4 exposes monitor geometry but not a work area, so bound every column to
 // the shortest monitor's height minus a fixed reserve for the shell panel.
-// That keeps the surface on-screen on 1440/1080/768 and lets the scroller take
-// over instead of pushing the last headers past the bottom edge.
+// The columns are not scrollable: the surface is exactly this tall, compact
+// typography kicks in below COMPACT_BELOW, and on very short screens the
+// lowest widgets sit below the fold instead of behind a scrollbar.
 function usableColumnHeight(): number {
   const display = Gdk.Display.get_default()
   if (!display) return FALLBACK_SCREEN_HEIGHT - SCREEN_RESERVE
@@ -149,32 +150,26 @@ function Column({ names, name, anchor, className, marginRight }: {
 }) {
   const maxContentHeight = usableColumnHeight()
   const compact = maxContentHeight < COMPACT_BELOW
+  const short = maxContentHeight < 850
 
-  // External scrollbars never allocate space, so a scrollbar appearing cannot
-  // steal 2px from the content. maxContentWidth plus propagateNaturalWidth
-  // keeps the surface at 399px even if a child asks for more.
+  // No scroller: the window surface is bounded to the usable height and the
+  // body box is its direct child, so nothing can be scrolled. Revealer
+  // children that have not revealed yet take no height, which also keeps the
+  // still-loading widgets from pushing revealed ones around.
+  const classes = [className, compact ? "Compact" : "", short ? "Short" : ""].filter(Boolean).join(" ")
   return (
-    <window visible name={name} class={compact ? `${className} Compact` : className}
+    <window visible name={name} class={classes}
       anchor={anchor} marginRight={marginRight} widthRequest={COLUMN_WIDTH}
+      heightRequest={maxContentHeight}
       exclusivity={Astal.Exclusivity.NORMAL} layer={Astal.Layer.BOTTOM}
       application={app} resizable={false}>
-      <scrolledwindow
-        class="column-scroll"
-        widthRequest={COLUMN_WIDTH}
-        hscrollbarPolicy={Gtk.PolicyType.EXTERNAL}
-        vscrollbarPolicy={Gtk.PolicyType.EXTERNAL}
-        propagateNaturalHeight
-        propagateNaturalWidth={false}
-        maxContentWidth={COLUMN_CONTENT_WIDTH}
-        maxContentHeight={maxContentHeight}>
-        <box class="column-body" orientation={Gtk.Orientation.VERTICAL}
-          spacing={compact ? 0 : 2}>
-          {names.map((widget, i) => {
-            const W = widgetMap[widget]
-            return W ? <Reveal index={i} name={widget} child={<W />} /> : null
-          })}
-        </box>
-      </scrolledwindow>
+      <box class="column-body" orientation={Gtk.Orientation.VERTICAL}
+        spacing={compact ? 0 : 2}>
+        {names.map((widget, i) => {
+          const W = widgetMap[widget]
+          return W ? <Reveal index={i} name={widget} child={<W />} /> : null
+        })}
+      </box>
     </window>
   )
 }

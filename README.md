@@ -31,8 +31,8 @@ from this document.
 - Crypto ticker plus local-currency conversion
 - Dark yellow-on-black theme with Iosevka font
 - Fixed 399px columns, transparent background, optional contrast scrim
-- Bounded, screen-fit columns: automatic compact mode and scrolling
-- Reveals wait for first data, so Weather/Market never flash `N/A`
+- Bounded, screen-fit columns: automatic compact modes, no scrolling
+- Reveals wait for first data, so no widget flashes `N/A` on startup
 - Fully reactive — powered by gnim signals
 
 ---
@@ -148,19 +148,22 @@ right-align inside the 397px content box and the surface stays 399px.
 
 Each column is sized by its own widgets, not stretched to the height of its
 neighbour or the screen. Nothing uses `vexpand` or baseline alignment, so there
-are no baseline gaps between widgets. The window and scroller are transparent,
-so leftover space is wallpaper rather than an empty panel.
+are no baseline gaps between widgets. The window is transparent, so leftover
+space is wallpaper rather than an empty panel.
 
 At startup `ColumnWindows.tsx` reads the monitor geometry, subtracts a 48px
-reserve for the shell panel and margins, and caps the column scroller at that
-height. Content taller than the cap scrolls instead of being clipped. Below
-~1300px of available height the `Compact` CSS class shrinks the large type
-blocks first. Expected behaviour: 1440p fits without scrolling, 1080p and 768p
-use compact mode plus scrolling, and every section header stays reachable.
+reserve for the shell panel and margins, and bounds the column window to that
+height. The columns do not scroll: below ~1300px of available height the
+`Compact` CSS class shrinks the large type blocks, and below ~850px the
+`Short` tier tightens further. At 1440p everything fits; on 768p-class
+screens the lowest widgets may sit below the fold instead of behind a
+scrollbar.
 
-Revealers are gated on data: Weather waits for `weatherReady`, Market for
-`marketReady`, and there is no timeout that reveals `N/A` defaults. Widgets
-without a data signal still slide down on the 60ms stagger.
+Revealers are gated on each widget's own first data — `procReady`/`sysReady`/
+`gpuReady`/`netReady` for the hardware widgets, `weatherReady`, `marketReady`,
+`musicReady`, `quoteReady`, and `newsReady` for the network-backed ones — and
+there is no timeout that reveals `N/A` defaults. Once revealed, widgets still
+slide down on the 50ms stagger with the 280ms fade.
 
 ## API Credentials
 
@@ -228,7 +231,7 @@ ags-overload-themes/
 │   └── Smash Stadium Font.ttf
 └── src/
     ├── util.ts              # GLib helpers
-    ├── ColumnWindows.tsx    # Columns, screen-fit scroller, reveal stagger
+    ├── ColumnWindows.tsx    # Columns, screen-fit bounds, reveal stagger
     ├── Levelbar.tsx         # Cairo levelbar component
     ├── Graph.tsx            # Cairo graph component
     ├── System.tsx           # System widget
@@ -255,7 +258,7 @@ ags-overload-themes/
 
 The default look is dark yellow-on-black with Iosevka and the Smash Stadium
 weekday face. `style.css` owns all styling; `ColumnWindows.tsx` only chooses the
-normal or `Compact` variant based on available height.
+normal, `Compact`, or `Short` variant based on available height.
 
 ### Optional contrast scrim
 
