@@ -39,7 +39,7 @@ function fallbackIface(): string {
   for (const name of listDir("/sys/class/net")) {
     if (VIRTUAL_IFACE.test(name)) continue
     if (!GLib.file_test(`/sys/class/net/${name}/device`, GLib.FileTest.EXISTS)) continue
-    if (readSys(`/sys/class/net/${name}/operstate`) === "up") return name
+    if (linkUp(name)) return name
     if (!candidate) candidate = name
   }
   return candidate
@@ -48,6 +48,19 @@ function fallbackIface(): string {
 /** Config override wins; otherwise follow the default route. */
 function resolveNetIface(): string {
   return defaultInterface || detectDefaultIface() || fallbackIface()
+}
+
+/** Link state for the status/SSID rows. `operstate` alone lies for USB
+ * tethering: usb0 reports "unknown" (the gadget side has no carrier
+ * sense) while carrier=1 and it owns the default route. For the
+ * "unknown" case, trust carrier, then default-route ownership. */
+function linkUp(iface: string): boolean {
+  if (!iface) return false
+  const op = readSys(`/sys/class/net/${iface}/operstate`)
+  if (op === "up") return true
+  if (op === "down") return false
+  if (readSys(`/sys/class/net/${iface}/carrier`) === "1") return true
+  return detectDefaultIface() === iface
 }
 
 function isWirelessIface(iface: string): boolean {
@@ -572,9 +585,13 @@ syncBattery()
 interval(30000, () => syncBattery())
 
 function collectNet() {
+  // Follow the default route dynamically (Wi-Fi <-> tether <-> wired):
+  // Gio's network-changed can miss link switches, which left the widget
+  // pinned to a dead iface reporting OFFLINE while another was online.
+  refreshNetIface()
   const iface = netIface()
-  if (!iface) { setNetStatus("OFFLINE"); return }
-  setNetStatus(readSys(`/sys/class/net/${iface}/operstate`) === "up" ? "ONLINE" : "OFFLINE")
+  if (!iface) { setIfChanged(netStatus, setNetStatus, "OFFLINE"); return }
+  setIfChanged(netStatus, setNetStatus, linkUp(iface) ? "ONLINE" : "OFFLINE")
   const dev = readSys("/proc/net/dev")
   if (!dev) return
   for (const l of dev.split("\n")) {
@@ -584,8 +601,8 @@ function collectNet() {
     if (_prevRx === 0) { _prevRx = rx; _prevTx = tx; return }
     setIfChanged(netDownSpeed, setNetDownSpeed, Math.max(0, Math.round((rx - _prevRx) / 1024)))
     setIfChanged(netUpSpeed, setNetUpSpeed, Math.max(0, Math.round((tx - _prevTx) / 1024)))
-    setNetDownTotal((rx / 1073741824).toFixed(2) + "GiB")
-    setNetUpTotal((tx / 1073741824).toFixed(2) + "GiB")
+    setIfChanged(netDownTotal, setNetDownTotal, (rx / 1073741824).toFixed(2) + "GiB")
+    setIfChanged(netUpTotal, setNetUpTotal, (tx / 1073741824).toFixed(2) + "GiB")
     _prevRx = rx; _prevTx = tx
     break
   }
@@ -596,7 +613,7 @@ function collectNet() {
       const p = l.trim().split(/\s+/)
       if (p.length >= 4) {
         const link = parseInt(p[2]) || 0
-        setNetSignal(`${link}/70`)
+        setIfChanged(netSignal, setNetSignal, `${link}/70`)
       }
       break
     }
@@ -609,15 +626,18 @@ async function collectNetInfoAsync(): Promise<void> {
   if (_netInfoBusy) return
   _netInfoBusy = true
   try {
+    refreshNetIface()
     const iface = netIface()
     if (!iface) {
-      setNetSSID("Disconnected"); setNetBitrate(""); setNetLocalIp(""); setNetSignal("0")
+      setIfChanged(netSSID, setNetSSID, "Disconnected"); setIfChanged(netBitrate, setNetBitrate, ""); setIfChanged(netLocalIp, setNetLocalIp, ""); setIfChanged(netSignal, setNetSignal, "0")
+      setIfChanged(netReady, setNetReady, true)
       return
     }
 
     // A down link has no SSID/IP and must not keep stale values on screen.
-    if (readSys(`/sys/class/net/${iface}/operstate`) !== "up") {
-      setNetSSID("Disconnected"); setNetBitrate(""); setNetLocalIp(""); setNetSignal("0")
+    if (!linkUp(iface)) {
+      setIfChanged(netSSID, setNetSSID, "Disconnected"); setIfChanged(netBitrate, setNetBitrate, ""); setIfChanged(netLocalIp, setNetLocalIp, ""); setIfChanged(netSignal, setNetSignal, "0")
+      setIfChanged(netReady, setNetReady, true)
       return
     }
 
@@ -637,25 +657,30 @@ async function collectNetInfoAsync(): Promise<void> {
       let name = m ? decodeEscapes(m[1]).trim() : ""
       if (notConnected) name = "Disconnected"
       else if (!name && /Connected to/i.test(link)) name = "Hidden network"
-      setNetSSID(name || (linkRes?.ok === false ? `Wireless (${iface})` : "Disconnected"))
+      setIfChanged(netSSID, setNetSSID, name || (linkRes?.ok === false ? `Wireless (${iface})` : "Disconnected"))
 
       const rate = link.match(/tx bitrate:\s*([\d.]+)\s*(M|K|G)Bit\/s/i)
       if (rate) {
         const mul = rate[2].toUpperCase() === "G" ? 1000 : rate[2].toUpperCase() === "K" ? 0.001 : 1
         const mbit = parseFloat(rate[1]) * mul
-        setNetBitrate(`${mbit.toFixed(mul === 1 ? 1 : 2)} Mb/s`)
+        setIfChanged(netBitrate, setNetBitrate, `${mbit.toFixed(mul === 1 ? 1 : 2)} Mb/s`)
       } else {
-        setNetBitrate("")
+        setIfChanged(netBitrate, setNetBitrate, "")
       }
     } else {
-      setNetSSID(`Wired (${iface})`)
+      setIfChanged(netSSID, setNetSSID, `Wired (${iface})`)
       const mbps = parseInt(readSys(`/sys/class/net/${iface}/speed`))
-      setNetBitrate(Number.isFinite(mbps) && mbps > 0 ? `${mbps} Mb/s` : "")
+      setIfChanged(netBitrate, setNetBitrate, Number.isFinite(mbps) && mbps > 0 ? `${mbps} Mb/s` : "")
     }
 
     const ip = addr.match(/inet\s+([\d.]+)/)
-    setNetLocalIp(ip ? ip[1] : "")
-  } catch (e) { console.error("collect net info:", e) }
+    setIfChanged(netLocalIp, setNetLocalIp, ip ? ip[1] : "")
+    setIfChanged(netReady, setNetReady, true)
+  } catch (e) {
+    console.error("collect net info:", e)
+    // A failed first pass must still release the NetworkBox reveal.
+    setIfChanged(netReady, setNetReady, true)
+  }
   finally { _netInfoBusy = false }
 }
 
@@ -671,9 +696,9 @@ function collectNetConns() {
     if (localPort <= 32767) inbound++
     else outbound++
   }
-  setNetConnections(String(total))
-  setNetInbound(String(inbound))
-  setNetOutbound(String(outbound))
+  setIfChanged(netConnections, setNetConnections, String(total))
+  setIfChanged(netInbound, setNetInbound, String(inbound))
+  setIfChanged(netOutbound, setNetOutbound, String(outbound))
 }
 
 let _pingTime = 0
@@ -728,10 +753,10 @@ export function collectNetPing(): void {
 function resetNetCounters(): void {
   _prevRx = 0
   _prevTx = 0
-  setNetDownSpeed(0)
-  setNetUpSpeed(0)
-  setNetDownTotal("0")
-  setNetUpTotal("0")
+  setIfChanged(netDownSpeed, setNetDownSpeed, 0)
+  setIfChanged(netUpSpeed, setNetUpSpeed, 0)
+  setIfChanged(netDownTotal, setNetDownTotal, "0")
+  setIfChanged(netUpTotal, setNetUpTotal, "0")
 }
 
 /** Re-resolve the interface (config override first) and drop stale readings. */
@@ -740,11 +765,11 @@ function refreshNetIface(): void {
   if (!next || next === netIface()) return
   setNetIface(next)
   resetNetCounters()
-  setNetSSID("")
-  setNetBitrate("")
-  setNetLocalIp("")
-  setNetSignal("0")
-  setNetStatus("OFFLINE")
+  setIfChanged(netSSID, setNetSSID, "")
+  setIfChanged(netBitrate, setNetBitrate, "")
+  setIfChanged(netLocalIp, setNetLocalIp, "")
+  setIfChanged(netSignal, setNetSignal, "0")
+  setIfChanged(netStatus, setNetStatus, "OFFLINE")
 }
 
 function collectDiskSpeeds() {
