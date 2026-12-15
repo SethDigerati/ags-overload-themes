@@ -88,7 +88,6 @@ label.clock-large {
   font-size: 18pt;
   font-weight: bold;
   color: #FFFFFF;
-  margin-top: -5px;
   line-height: 0.8;
 }
 
@@ -263,7 +262,6 @@ window.Compact label.weekday {
 
 window.Compact label.clock-large {
   font-size: 16pt;
-  margin-top: -3px;
 }
 
 window.Compact label.date-large {
