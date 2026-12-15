@@ -212,6 +212,19 @@ export const [uptime, setUptime] = createState("")
 /** Flips true once the one-time hardware discovery finishes. */
 export const [hwReady, setHwReady] = createState(false)
 
+/**
+ * Finer ready signals so each widget's reveal waits only for the data it
+ * actually shows, instead of the slowest discovery step (lspci/lsblk).
+ * procReady: first /proc/stat+meminfo tick done (CPU/Memory/System uptime).
+ * sysReady: kernel + CPU model/freq known (System header).
+ * gpuReady: DRM discovery done (or no card present).
+ * netReady: first iw/ip info pass done (SSID/IP/bitrate).
+ */
+export const [procReady, setProcReady] = createState(false)
+export const [sysReady, setSysReady] = createState(false)
+export const [gpuReady, setGpuReady] = createState(false)
+export const [netReady, setNetReady] = createState(false)
+
 let prevCpuIdle = 0, prevCpuTotal = 0
 let prevCoreIdle: number[] = []
 let prevCoreTotal: number[] = []
@@ -230,6 +243,10 @@ const netUpGraphBuf: number[] = INIT_GRAPH()
 const diskReadGraphBuf: number[] = INIT_GRAPH()
 const diskWriteGraphBuf: number[] = INIT_GRAPH()
 function pushGraphBuf(buf: number[], val: number, setter: (v: number[]) => void) {
+  // A flat buffer pushed with the same value is unchanged, so skip both the
+  // allocation and the signal (idle disks/networks sit at all-zero for long
+  // stretches). Scrolling resumes the moment the value actually moves.
+  if (buf.every((v) => v === val)) return
   buf.push(val)
   buf.shift()
   setter([...buf])
@@ -288,12 +305,17 @@ function parseMem() {
     : d.MemFree + (d.Buffers || 0) + (d.Cached || 0)
   const used = total - available
   const perc = Math.round((used / total) * 100)
-  setIfChanged(memPerc, setMemPerc, perc); setMemTotal(formatBytes(total)); setMemUsed(formatBytes(used)); setMemFree(formatBytes(available))
-  setMemEasyFree(formatBytes(available))
+  setIfChanged(memPerc, setMemPerc, perc)
+  setIfChanged(memTotal, setMemTotal, formatBytes(total))
+  setIfChanged(memUsed, setMemUsed, formatBytes(used))
+  setIfChanged(memFree, setMemFree, formatBytes(available))
+  setIfChanged(memEasyFree, setMemEasyFree, formatBytes(available))
   if (d.SwapTotal && d.SwapTotal > 0) {
     const su = d.SwapTotal - d.SwapFree
     setIfChanged(swapPerc, setSwapPerc, Math.round((su / d.SwapTotal) * 100))
-    setSwapUsed(formatBytes(su)); setSwapFree(formatBytes(d.SwapFree)); setSwapMax(formatBytes(d.SwapTotal))
+    setIfChanged(swapUsed, setSwapUsed, formatBytes(su))
+    setIfChanged(swapFree, setSwapFree, formatBytes(d.SwapFree))
+    setIfChanged(swapMax, setSwapMax, formatBytes(d.SwapTotal))
   }
 }
 
@@ -749,15 +771,15 @@ async function collectDiskUsage(): Promise<void> {
   const line = out.split("\n").find(l => l.trim().endsWith(" /")) || ""
   const p = line.trim().split(/\s+/)
   if (p.length < 6) return
-  setDiskTotal(formatBytes(parseInt(p[1]) || 0))
-  setDiskUsed(formatBytes(parseInt(p[2]) || 0))
-  setDiskFree(formatBytes(parseInt(p[3]) || 0))
+  setIfChanged(diskTotal, setDiskTotal, formatBytes(parseInt(p[1]) || 0))
+  setIfChanged(diskUsed, setDiskUsed, formatBytes(parseInt(p[2]) || 0))
+  setIfChanged(diskFree, setDiskFree, formatBytes(parseInt(p[3]) || 0))
   setIfChanged(diskPerc, setDiskPerc, parseInt(p[4].replace("%", "")) || 0)
 }
 
 function collectSys() {
   const ut = readSys("/proc/uptime")
-  if (ut) { const s = parseInt(ut.split(" ")[0]); const d = Math.floor(s / 86400); const h = Math.floor((s % 86400) / 3600); const m = Math.floor((s % 3600) / 60); setUptime(d > 0 ? `${d}d ${h}h ${m}m` : `${h}h ${m}m`) }
+  if (ut) { const s = parseInt(ut.split(" ")[0]); const d = Math.floor(s / 86400); const h = Math.floor((s % 86400) / 3600); const m = Math.floor((s % 3600) / 60); setIfChanged(uptime, setUptime, d > 0 ? `${d}d ${h}h ${m}m` : `${h}h ${m}m`) }
 }
 
 function collectTemps() {
@@ -766,8 +788,8 @@ function collectTemps() {
     if (raw) {
       const t = parseFloat(raw) / 1000
       const tl = _thermalTypes[i]
-      if (tl.includes("x86_pkg") || tl.includes("cpu")) setCpuTemp(String(Math.round(t)))
-      else if (tl.includes("acpitz")) { if (!cpuTemp()) setCpuTemp(String(Math.round(t))) }
+      if (tl.includes("x86_pkg") || tl.includes("cpu")) setIfChanged(cpuTemp, setCpuTemp, String(Math.round(t)))
+      else if (tl.includes("acpitz")) { if (!cpuTemp()) setIfChanged(cpuTemp, setCpuTemp, String(Math.round(t))) }
     }
   }
 }
@@ -785,6 +807,9 @@ export function formatSpeed(kib: number): string {
 }
 
 const TOP_N = 10
+
+let _topCpuSig = ""
+let _topMemSig = ""
 
 interface ParsedProc {
   pid: string
@@ -852,24 +877,30 @@ async function collectProcesses(): Promise<void> {
 
   if (visible.has("CpuBox")) {
     procs.sort((a, b) => b.cpuNum - a.cpuNum)
-    setTopProcs(procs.slice(0, TOP_N).map((p) => ({
+    const rows = procs.slice(0, TOP_N).map((p) => ({
       pid: p.pid,
       name: p.name,
       threads: p.threads,
       cpu: p.cpu,
-    })))
+    }))
+    const sig = rows.map((r) => `${r.pid}:${r.name}:${r.threads}:${r.cpu}`).join("|")
+    if (sig !== _topCpuSig) { _topCpuSig = sig; setTopProcs(rows) }
   }
 
   if (visible.has("MemoryBox")) {
     procs.sort((a, b) => b.memNum - a.memNum)
-    setTopMemProcs(procs.slice(0, TOP_N).map((p) => ({
+    const rows = procs.slice(0, TOP_N).map((p) => ({
       pid: p.pid,
       name: p.name,
       vsize: p.vsize,
       size: p.size,
-    })))
+    }))
+    const sig = rows.map((r) => `${r.pid}:${r.name}:${r.vsize}:${r.size}`).join("|")
+    if (sig !== _topMemSig) { _topMemSig = sig; setTopMemProcs(rows) }
   }
 }
+
+let _coreSig = ""
 
 // tick A (offset 0ms): cpu stat + mem + sys
 function fastUpdateA() {
@@ -880,18 +911,26 @@ function fastUpdateA() {
     setIfChanged(cpuPercNorm, setCpuPercNorm, p / 100)
     pushGraphBuf(cpuGraphBuf, p, setCpuGraphData)
     const cores = calcCorePercs(stat)
-    setCorePercs(cores)
-    const bars = cores.map((c, idx) => ({
-      idx, h: Math.max(1, Math.round((c / 100) * 20)),
-      cls: "cpu-yellow",
-    }))
-    setCoreBars(bars)
-    const rows: typeof bars[] = []
-    for (let i = 0; i < Math.min(bars.length, 32); i += 8) {
-      rows.push(bars.slice(i, i + 8))
-      if (rows.length >= 4) break
+    // calcCorePercs returns a fresh array every tick; publishing it (and the
+    // derived bars/rows) unconditionally re-renders every core bar + row
+    // even when the rounded values are identical. Publish only on change.
+    const coreSig = cores.join(",")
+    setIfChanged(procReady, setProcReady, true)
+    if (coreSig !== _coreSig) {
+      _coreSig = coreSig
+      setCorePercs(cores)
+      const bars = cores.map((c, idx) => ({
+        idx, h: Math.max(1, Math.round((c / 100) * 20)),
+        cls: "cpu-yellow",
+      }))
+      setCoreBars(bars)
+      const rows: typeof bars[] = []
+      for (let i = 0; i < Math.min(bars.length, 32); i += 8) {
+        rows.push(bars.slice(i, i + 8))
+        if (rows.length >= 4) break
+      }
+      setCoreRows(rows)
     }
-    setCoreRows(rows)
     collectSys()
     parseMem()
   } catch (e) { console.error("fast update A:", e) }
@@ -918,18 +957,23 @@ async function slowUpdate(): Promise<void> {
     if (visible.has("CpuBox") || visible.has("SystemBox")) {
       collectTemps()
       const f = readSys("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq")
-      if (f) setCpuFreq((parseInt(f) / 1000000).toFixed(1) + "GHz")
+      if (f) setIfChanged(cpuFreq, setCpuFreq, (parseInt(f) / 1000000).toFixed(1) + "GHz")
       const l = readSys("/proc/loadavg")
-      if (l) setCpuLoads(l.split(" ").slice(0, 3).join(" "))
+      if (l) setIfChanged(cpuLoads, setCpuLoads, l.split(" ").slice(0, 3).join(" "))
     }
-    if (visible.has("GpuBox")) await collectGpuAsync()
+    // Independent branches (GPU sysfs/nvidia-smi, Network iw+ip, ps) run
+    // concurrently instead of serialising behind each other; the `_fetching`
+    // gate above still prevents overlap with the next 5s tick.
+    const jobs: Promise<void>[] = []
+    if (visible.has("GpuBox")) jobs.push(collectGpuAsync())
     if (visible.has("NetworkBox")) {
       collectNetConns()
-      await collectNetInfoAsync()
+      jobs.push(collectNetInfoAsync())
     }
     if (visible.has("CpuBox") || visible.has("MemoryBox")) {
-      await collectProcesses()
+      jobs.push(collectProcesses())
     }
+    await Promise.allSettled(jobs)
   } catch (e) { console.error("slow update:", e) }
   finally { _fetching = false }
 }
@@ -965,6 +1009,11 @@ async function initHardwareAsync(): Promise<void> {
 
   const mf = readSys("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq")
   if (mf) setCpuMaxFreq((parseInt(mf) / 1000000).toFixed(1) + "GHz")
+  setIfChanged(sysReady, setSysReady, true)
+
+  // lsblk is independent of GPU discovery; start it now so it overlaps the
+  // lspci fork below instead of queueing behind it.
+  const blocksP = execAsyncFast(["lsblk", "-ro", "NAME,SIZE,TYPE,MOUNTPOINTS"])
 
   const card = findDrmCard()
   if (card) {
@@ -999,6 +1048,7 @@ async function initHardwareAsync(): Promise<void> {
       if (vt) setGpuMemTotal(String(Math.round(parseInt(vt) / 1048576)))
     }
   }
+  setIfChanged(gpuReady, setGpuReady, true)
 
   for (let i = 0; i < 10; i++) {
     const typ = readSys(`/sys/class/thermal/thermal_zone${i}/type`)
@@ -1006,7 +1056,7 @@ async function initHardwareAsync(): Promise<void> {
     _thermalTypes.push(typ.trim().toLowerCase())
   }
 
-  const blocks = await execAsyncFast(["lsblk", "-ro", "NAME,SIZE,TYPE,MOUNTPOINTS"])
+  const blocks = await blocksP
   setStorageDevices(formatLsblk(blocks) || "No block devices")
 
   // Temperatures and GPU stats depend on the discovery above
