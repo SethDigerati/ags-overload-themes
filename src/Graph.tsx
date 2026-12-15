@@ -67,7 +67,7 @@ export function Graph({ data, width, height, reversed, className }: { data: () =
 
     cr.moveTo(0, ys[0])
     for (let i = 1; i < n; i++) cr.lineTo(i * step, ys[i])
-    cr.setLineWidth(1.5)
+    cr.setLineWidth(1)
     cr.setSourceRGBA(orangeRgb[0], orangeRgb[1], orangeRgb[2], 1)
     cr.stroke()
   })
