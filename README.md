@@ -269,7 +269,7 @@ ags-overload-themes/
 ├── style.css                # All widget styling
 ├── node_modules/            # AGS/gnim symlinks (created by `ags types`)
 ├── assets/
-│   ├── screenshots/         # local captures; not linked from this README yet
+│   ├── screenshots/         # widget screenshots used in the Screenshots section
 │   ├── icons/               # Weather & UI icons
 │   └── Smash Stadium Font.ttf
 └── src/
