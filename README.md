@@ -7,16 +7,62 @@ A complete rebuild of the Conky Overload system monitor as an AGS v3 (Aylur's GT
 
 ## Screenshots
 
-> **Screenshots pending recapture.** The previous June 2026 captures were
-> removed from this README: they showed stale data and real account/location
-> details. Nothing is published here until a current, privacy-cleaned set
-> exists.
+All values shown are fictional demo data — demo hardware, processes, network,
+location, and listening history — rendered by the real widgets against a black
+background. No real device or account information is depicted.
 
-When recapturing, use a fixed-width two-column table (`<td valign="top"
-width="400">`) with a short caption under each image. The 400px cell matches the
-column surface and keeps the two sides from developing mismatched baseline gaps.
-The files under `assets/screenshots/` are local captures only and are not linked
-from this document.
+<table>
+<tr>
+<td valign="top" width="400">
+<img src="assets/screenshots/system.png" width="400" alt="System widget"><br>
+<em>System — weekday/clock header, kernel, battery, CPU</em>
+</td>
+<td valign="top" width="400">
+<img src="assets/screenshots/network.png" width="400" alt="Network widget"><br>
+<em>Network — status, SSID, latency, traffic graph</em>
+</td>
+</tr>
+<tr>
+<td valign="top" width="400">
+<img src="assets/screenshots/cpu.png" width="400" alt="CPU widget"><br>
+<em>CPU — per-core gauges and top processes</em>
+</td>
+<td valign="top" width="400">
+<img src="assets/screenshots/memory.png" width="400" alt="Memory widget"><br>
+<em>Memory — RAM/swap/disk, top memory processes, storage</em>
+</td>
+</tr>
+<tr>
+<td valign="top" width="400">
+<img src="assets/screenshots/gpu.png" width="400" alt="GPU widget"><br>
+<em>GPU — model, driver, memory, frequency</em>
+</td>
+<td valign="top" width="400">
+<img src="assets/screenshots/music.png" width="400" alt="Music widget"><br>
+<em>Music — now playing and recent listens</em>
+</td>
+</tr>
+<tr>
+<td valign="top" width="400">
+<img src="assets/screenshots/weather.png" width="400" alt="Weather widget"><br>
+<em>Weather — current conditions and 5-day forecast</em>
+</td>
+<td valign="top" width="400">
+<img src="assets/screenshots/market.png" width="400" alt="Market widget"><br>
+<em>Market — asset prices and change columns</em>
+</td>
+</tr>
+<tr>
+<td valign="top" width="400">
+<img src="assets/screenshots/news.png" width="400" alt="News widget"><br>
+<em>News — headlines by category</em>
+</td>
+<td valign="top" width="400">
+<img src="assets/screenshots/quote.png" width="400" alt="Quote widget"><br>
+<em>Quote — daily quote with author portrait</em>
+</td>
+</tr>
+</table>
 
 ## Available Widgets
 
